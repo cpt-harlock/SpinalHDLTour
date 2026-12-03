@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tour di SpinalHDL</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="vendor/codemirror.css">
+<style>
+/*
+VOICE: un banco di laboratorio ordinato: preciso, tecnico, senza fronzoli, testo italiano chiaro.
+IDEA: il tour si comporta come un datasheet affiancato a un ambiente di sviluppo: pagina di carta a sinistra, scheda (PCB) scura a destra.
+PICTURE: lo strumento stesso — editor e Verilog generato occupano metà schermo; un'onda quadra di clock fa da filo conduttore nella barra.
+COLOUR and TYPE: verde solder-mask profondo e rame come accento, carta bianca per il testo; IBM Plex Sans + JetBrains Mono.
+LAYOUT: barra superiore, due colonne (lezione | editor+output) sopra i 900px, impilate sotto.
+*/
+:root{color-scheme:light dark;
+  --bg:light-dark(#fbfbf8,#0c1612);--ink:light-dark(#14201b,#e4ece7);--muted:light-dark(#56645d,#9db0a6);
+  --line:light-dark(#dfe3dc,#22332b);--card:light-dark(#ffffff,#101e18);--soft:light-dark(#f1f3ee,#13231c);
+  --pcb:#0e2a20;--pcb2:#0a2019;--pcbline:#1d4234;--code:#d8eee2;--copper:#d27b33;--copper2:light-dark(#a95a1b,#e8994f);
+  --ok:light-dark(#1f7a4d,#5fd39a);--err:light-dark(#b3261e,#ff8a80);--warn:light-dark(#8a5a00,#f2c46b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip;display:flex;flex-direction:column}
+a{color:var(--copper2)}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13.5px}
+button{font:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--copper);outline-offset:2px}
+
+/* barra */
+.bar{background:var(--pcb);color:#e6f2ea;display:flex;align-items:center;gap:12px;padding:8px max(2vw,12px);min-height:56px;position:relative;flex:none}
+.bar svg.wave{position:absolute;left:0;right:0;bottom:0;width:100%;height:8px;opacity:.55}
+.brand{font-weight:600;font-size:17px;white-space:nowrap;display:flex;align-items:center;gap:8px}
+.brand b{color:var(--copper)}
+.crumb{flex:1;color:#a9c7b8;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bbtn{background:transparent;border:1px solid #2f5c4a;color:#e6f2ea;border-radius:8px;min-height:40px;padding:0 12px;display:inline-flex;align-items:center;gap:8px;font-size:14px}
+.bbtn:hover{border-color:var(--copper)}
+.short{display:none}.bbtn{white-space:nowrap}
+.pill{width:9px;height:9px;border-radius:50%;background:#7c8c84;flex:none}
+.pill.on{background:#5fd39a;box-shadow:0 0 0 3px #5fd39a33}
+
+/* layout */
+main{flex:1;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);min-height:0}
+.lesson{overflow:auto;padding:28px clamp(18px,3vw,44px) 40px;border-right:1px solid var(--line)}
+.side{display:grid;grid-template-rows:minmax(0,1.15fr) auto minmax(0,1fr);background:var(--pcb2);min-height:0}
+
+.sec{font-size:13px;color:var(--copper2);font-weight:600;letter-spacing:.01em}
+h1{font-size:34px;line-height:1.1;margin:6px 0 18px;text-wrap:balance;font-weight:600}
+.lesson h2{font-size:19px;margin:28px 0 8px}
+.prose p,.prose li{max-width:68ch}
+.prose pre{background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow-x:auto;line-height:1.5}
+.prose :not(pre)>code{background:var(--soft);border:1px solid var(--line);border-radius:4px;padding:0 4px;font-size:.88em}
+.prose table{border-collapse:collapse;margin:12px 0;font-size:15px;display:block;overflow-x:auto}
+.prose th,.prose td{border-bottom:1px solid var(--line);padding:6px 12px 6px 0;text-align:left;vertical-align:top}
+.prose th{font-weight:600}
+.task{margin-top:26px;border:1px solid var(--line);border-left:4px solid var(--copper);background:var(--card);border-radius:8px;padding:4px 18px 8px}
+.task h2{margin-top:14px;color:var(--copper2)}
+.kind{display:inline-block;font-size:12px;font-weight:600;border-radius:99px;padding:1px 9px;margin-left:8px;vertical-align:middle;border:1px solid currentColor}
+.refs{margin-top:22px;font-size:14px;color:var(--muted)}
+.refs a{display:inline-block;margin-right:14px}
+.pager{display:flex;align-items:center;gap:10px;margin-top:28px}
+.pbtn{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;min-height:44px;padding:0 16px}
+.pbtn:hover:not(:disabled){border-color:var(--copper)}
+.pbtn:disabled{opacity:.4;cursor:default}
+.count{color:var(--muted);font-size:14px;font-variant-numeric:tabular-nums}
+
+/* editor e output */
+.tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 12px;background:var(--pcb);border-top:1px solid var(--pcbline);border-bottom:1px solid var(--pcbline)}
+.run{background:var(--copper);color:#1b0e03;border:0;border-radius:8px;min-height:40px;padding:0 16px;font-weight:600}
+.run:hover{filter:brightness(1.08)}
+.tbtn{background:transparent;color:#d8eee2;border:1px solid #2f5c4a;border-radius:8px;min-height:40px;padding:0 12px;font-size:14px}
+.tbtn:hover{border-color:var(--copper)}
+.status{flex:1;min-width:160px;color:#a9c7b8;font-size:13px;text-align:right}
+.pane{position:relative;min-height:0;overflow:hidden}
+.pane .CodeMirror{position:absolute;inset:0;height:auto}
+.CodeMirror{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13.5px;line-height:1.55;background:var(--pcb2);color:var(--code)}
+.CodeMirror-gutters{background:var(--pcb2);border-right:1px solid var(--pcbline)}
+.CodeMirror-linenumber{color:#4f7565}
+.CodeMirror-cursor{border-left:2px solid var(--copper)}
+.CodeMirror-selected,.CodeMirror-focused .CodeMirror-selected{background:#24503f !important}
+.CodeMirror-activeline-background{background:#ffffff08}
+.CodeMirror-matchingbracket{color:#ffd29b !important;text-decoration:underline}
+.cm-s-pcb .cm-keyword{color:#f0a868}.cm-s-pcb .cm-def{color:#8fd3ff}.cm-s-pcb .cm-variable-3,.cm-s-pcb .cm-type{color:#9be7c4}.cm-s-pcb .cm-string{color:#e6d38a}
+.cm-s-pcb .cm-number{color:#ffb3a1}.cm-s-pcb .cm-comment{color:#7fa595;font-style:italic}.cm-s-pcb .cm-atom{color:#ffb3a1}.cm-s-pcb .cm-meta{color:#c6a6ff}
+.cm-s-pcb .cm-builtin{color:#8fd3ff}.cm-s-pcb .cm-operator{color:#d8eee2}.cm-s-pcb .cm-variable,.cm-s-pcb .cm-variable-2,.cm-s-pcb .cm-property{color:#d8eee2}.cm-s-pcb .cm-tag{color:#f0a868}.cm-s-pcb .cm-qualifier{color:#c6a6ff}
+.outhead{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 12px;background:var(--pcb);border-top:1px solid var(--pcbline)}
+.tab{background:transparent;border:0;color:#a9c7b8;min-height:36px;padding:0 10px;border-radius:6px;font-size:14px}
+.tab[aria-selected=true]{background:#1c3d31;color:#fff}
+select.files{background:#13261f;color:#d8eee2;border:1px solid #2f5c4a;border-radius:6px;min-height:36px;font-size:13px;padding:0 6px;max-width:220px}
+.origin{margin-left:auto;font-size:12.5px;color:#8fb3a3}
+.console{position:absolute;inset:0;margin:0;padding:12px 14px;overflow:auto;color:#cfe6da;background:var(--pcb2);white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.5}
+.console .e{color:#ff9c90}.console .w{color:#f2c46b}.console .o{color:#7fe0ad}.console .d{color:#6f9585}
+.notice{position:absolute;inset:0;padding:18px;color:#d8eee2;background:var(--pcb2);overflow:auto;font-size:14.5px}
+.notice p{max-width:60ch;margin:0 0 12px}
+.notice code{background:#163128;border-radius:4px;padding:0 4px}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid #5d8a77;border-top-color:var(--copper);border-radius:50%;animation:r 0.9s linear infinite;vertical-align:-1px;margin-right:6px}
+@keyframes r{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}}
+
+/* indice e dialoghi */
+.drawer{position:fixed;inset:0;background:#0008;display:none;z-index:20}
+.drawer.open{display:block}
+.toc{position:absolute;left:0;top:0;bottom:0;width:min(420px,92vw);background:var(--bg);overflow:auto;padding:20px 22px 40px;border-right:1px solid var(--line)}
+.toc h3{font-size:13px;color:var(--copper2);margin:22px 0 6px}
+.toc a{display:flex;gap:10px;align-items:baseline;color:var(--ink);text-decoration:none;padding:7px 8px;border-radius:6px;min-height:40px}
+.toc a:hover{background:var(--soft)}
+.toc a[aria-current=true]{background:var(--soft);font-weight:600}
+.toc .n{color:var(--muted);font-variant-numeric:tabular-nums;width:2.2em;flex:none;text-align:right}
+.toc .seen{margin-left:auto;color:var(--ok);font-size:13px}
+.modal{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(680px,94vw);max-height:90vh;overflow:auto;background:var(--bg);border-radius:12px;padding:22px 26px;border:1px solid var(--line)}
+.modal h2{margin:0 0 10px;font-size:24px}
+.modal pre{background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+.x{float:right;background:transparent;border:1px solid var(--line);color:var(--ink);border-radius:8px;min-width:40px;min-height:40px}
+
+@media (max-width:900px){
+  body{display:block}
+  main{display:block}
+  .lesson{border-right:0;padding-bottom:20px}
+  .side{display:block}
+  .pane{height:58vh}
+  .pane.out{height:52vh}
+  .crumb{display:none}
+}
+@media (max-width:600px){h1{font-size:28px}.bar .long{display:none}.bar .short{display:inline}.brand{font-size:16px;flex:1}.status{text-align:left;flex-basis:100%}}
+</style>
+</head>
+<body>
+<header class="bar">
+  <button class="bbtn" id="tocBtn" aria-label="Indice delle lezioni">☰ <span class="long">Indice</span></button>
+  <div class="brand">Tour di <b>SpinalHDL</b> <span class="long" style="font-weight:400;color:#a9c7b8">v1.15</span></div>
+  <div class="crumb" id="crumb"></div>
+  <button class="bbtn" id="runnerBtn"><span class="pill" id="pill"></span><span id="modeLabel" class="long">Output precompilati</span><span class="short">Runner</span></button>
+  <svg class="wave" viewBox="0 0 400 8" preserveAspectRatio="none" aria-hidden="true"><path d="M0 7 H10 V1 H30 V7 H50 V1 H70 V7 H90 V1 H110 V7 H130 V1 H150 V7 H170 V1 H190 V7 H210 V1 H230 V7 H250 V1 H270 V7 H290 V1 H310 V7 H330 V1 H350 V7 H370 V1 H390 V7 H400" fill="none" stroke="#d27b33" stroke-width="1" vector-effect="non-scaling-stroke"/></svg>
+</header>
+
+<main>
+  <article class="lesson" id="lesson" tabindex="-1">
+    <div class="sec" id="sec">Caricamento…</div>
+    <h1 id="title">Tour di SpinalHDL</h1>
+    <div class="prose" id="theory"><p>Caricamento delle lezioni…</p></div>
+    <section class="task prose" id="taskBox"><h2 id="taskTitle">Esercizio</h2><div id="task"></div></section>
+    <div class="refs" id="refs"></div>
+    <nav class="pager" aria-label="Navigazione lezioni">
+      <button class="pbtn" id="prev">‹ Precedente</button>
+      <span class="count" id="count"></span>
+      <button class="pbtn" id="next">Successiva ›</button>
+    </nav>
+  </article>
+
+  <section class="side" aria-label="Editor e output">
+    <div class="pane" id="editorPane"></div>
+    <div>
+      <div class="tools">
+        <button class="run" id="runBtn" title="Ctrl+Invio">▶ Esegui</button>
+        <button class="tbtn" id="resetBtn">Reimposta</button>
+        <button class="tbtn" id="solBtn">Soluzione</button>
+        <button class="tbtn" id="copyBtn">Copia codice</button>
+        <div class="status" id="status"></div>
+      </div>
+      <div class="outhead" role="tablist">
+        <button class="tab" role="tab" id="tabV" aria-selected="true">Verilog</button>
+        <button class="tab" role="tab" id="tabC" aria-selected="false">Console</button>
+        <select class="files" id="fileSel" aria-label="File generato"></select>
+        <span class="origin" id="origin"></span>
+      </div>
+    </div>
+    <div class="pane out" id="outPane">
+      <div id="verilogHost" style="position:absolute;inset:0"></div>
+      <pre class="console" id="console" hidden></pre>
+      <div class="notice" id="notice" hidden></div>
+    </div>
+  </section>
+</main>
+
+<div class="drawer" id="tocDrawer"><nav class="toc" id="toc" aria-label="Indice"></nav></div>
+
+<div class="drawer" id="runnerDrawer">
+  <div class="modal" role="dialog" aria-labelledby="rt">
+    <button class="x" id="closeRunner" aria-label="Chiudi">✕</button>
+    <h2 id="rt">Compilare il tuo codice</h2>
+    <div class="prose" id="runnerText">
+      <p id="runnerState"></p>
+      <p>La pagina pubblicata non può eseguire Scala: mostra l'output <b>reale</b> del codice di partenza e della soluzione di ogni lezione, ottenuto con SpinalHDL v1.15.0 (Scala 2.12.18) e Verilator 5.020. Per compilare il <b>tuo</b> codice serve il runner locale, che serve questa stessa pagina dal tuo computer e compila con SpinalHDL vero.</p>
+      <p>Il pacchetto <code>spinal-tour-runner.zip</code> è allegato nella conversazione con Claude. Ti servono Python 3, un JDK 17 o 21 e <a href="https://scala-cli.virtuslab.org/install">scala-cli</a>; per le lezioni di simulazione anche Verilator.</p>
+<pre>unzip spinal-tour-runner.zip &amp;&amp; cd spinal-tour-runner
+python3 tour_server.py          # poi apri http://127.0.0.1:8765</pre>
+      <p>La prima compilazione scarica SpinalHDL da Maven Central e richiede circa un minuto; le successive qualche secondo. Il server ascolta solo su 127.0.0.1 e accetta richieste solo dalla propria pagina. Il codice salvato nel browser non passa da una versione all'altra: usa <i>Copia codice</i> se vuoi portarlo con te.</p>
+    </div>
+  </div>
+</div>
+
+<script src="vendor/codemirror.min.js"></script>
+<script src="lessons.js"></script>
+<script>
+{
+const L = window.TOUR_LESSONS || [];
+const $ = id => document.getElementById(id);
+const store = {
+  get(k){ try { return localStorage.getItem('spinaltour:' + k); } catch(e) { return null; } },
+  set(k, v){ try { localStorage.setItem('spinaltour:' + k, v); } catch(e) {} },
+  del(k){ try { localStorage.removeItem('spinaltour:' + k); } catch(e) {} }
+};
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const norm = s => String(s).replace(/\r/g,'').split('\n').map(l => l.replace(/\s+$/,'')).join('\n').trim();
+
+let idx = 0, live = false, liveInfo = '', current = null, activeTab = 'v', busy = false;
+const seen = new Set(JSON.parse(store.get('seen') || '[]'));
+
+const editor = CodeMirror($('editorPane'), {
+  mode: 'text/x-scala', theme: 'pcb', lineNumbers: true, indentUnit: 2, tabSize: 2, smartIndent: true,
+  matchBrackets: true, autoCloseBrackets: true, styleActiveLine: true, lineWrapping: false,
+  extraKeys: {
+    'Ctrl-Enter': () => run(), 'Cmd-Enter': () => run(),
+    Tab: cm => cm.somethingSelected() ? cm.indentSelection('add') : cm.replaceSelection('  ', 'end')
+  }
+});
+const viewer = CodeMirror($('verilogHost'), { mode: 'text/x-verilog', theme: 'pcb', readOnly: true, lineNumbers: true });
+
+let saveT = null;
+editor.on('change', () => {
+  clearTimeout(saveT);
+  saveT = setTimeout(() => {
+    const l = L[idx]; if (!l) return;
+    const v = editor.getValue();
+    if (norm(v) === norm(l.starter)) store.del('code:' + l.id); else store.set('code:' + l.id, v);
+  }, 300);
+});
+
+function renderToc(){
+  let html = '', sec = '';
+  L.forEach((l, i) => {
+    if (l.section !== sec) { sec = l.section; html += '<h3>' + esc(sec) + '</h3>'; }
+    html += '<a href="#' + esc(l.id) + '"' + (i === idx ? ' aria-current="true"' : '') + '><span class="n">' + (i + 1) + '</span><span>' + esc(l.title) + '</span>' + (seen.has(l.id) ? '<span class="seen" title="eseguita">✓</span>' : '') + '</a>';
+  });
+  $('toc').innerHTML = html;
+}
+
+function show(i){
+  if (!L.length) return;
+  idx = Math.max(0, Math.min(L.length - 1, i));
+  const l = L[idx];
+  store.set('last', l.id);
+  $('sec').textContent = l.section;
+  $('title').innerHTML = esc(l.title) + '<span class="kind" style="color:' + (l.kind === 'esercizio' ? 'var(--copper2)' : 'var(--ok)') + '">' + (l.kind === 'esercizio' ? 'esercizio' : 'esempio') + '</span>';
+  $('crumb').textContent = l.section + ' › ' + l.title;
+  $('theory').innerHTML = l.theory;            // HTML generato dal build da testo nostro
+  $('task').innerHTML = l.task;
+  $('taskTitle').textContent = l.kind === 'esercizio' ? 'Esercizio' : 'Da provare';
+  let refs = l.docs.map(d => '<a href="' + esc(d.url) + '" target="_blank" rel="noopener">Doc: ' + esc(d.label) + ' ↗</a>').join('');
+  if (l.guide) refs += '<span>Approfondisci nella guida pratica: ' + esc(l.guide) + '</span>';
+  $('refs').innerHTML = refs;
+  $('count').textContent = (idx + 1) + ' / ' + L.length;
+  $('prev').disabled = idx === 0;
+  $('next').disabled = idx === L.length - 1;
+  $('solBtn').hidden = l.solution === l.starter;
+  editor.setValue(store.get('code:' + l.id) || l.starter);
+  editor.clearHistory();
+  $('lesson').scrollTop = 0;
+  if (location.hash.slice(1) !== l.id) history.replaceState(null, '', '#' + l.id);
+  current = null;
+  showResult(null);
+  $('status').textContent = 'Ctrl+Invio per eseguire';
+  renderToc();
+}
+
+function colorConsole(t){
+  return esc(t).split('\n').map(line => {
+    if (/error|Error|ERROR|LATCH|VIOLATION|Exception|failed|MISMATCH/.test(line)) return '<span class="e">' + line + '</span>';
+    if (/\[Warning\]|warning/.test(line)) return '<span class="w">' + line + '</span>';
+    if (/^\[(Progress|Runtime|Done)\]/.test(line)) return '<span class="d">' + line + '</span>';
+    if (/^(ok|test parziale ok)/.test(line)) return '<span class="o">' + line + '</span>';
+    return line;
+  }).join('\n');
+}
+
+function setTab(t){
+  activeTab = t;
+  $('tabV').setAttribute('aria-selected', t === 'v');
+  $('tabC').setAttribute('aria-selected', t === 'c');
+  const r = current;
+  $('notice').hidden = !(r && r.notice);
+  $('verilogHost').style.visibility = (t === 'v' && !(r && r.notice)) ? 'visible' : 'hidden';
+  $('console').hidden = t !== 'c' || (r && r.notice);
+  $('fileSel').hidden = t !== 'v' || !r || !r.files || Object.keys(r.files).length < 2;
+  if (t === 'v') viewer.refresh();
+}
+
+function showResult(r, originText){
+  current = r;
+  $('origin').textContent = originText || '';
+  if (!r) {
+    $('fileSel').innerHTML = '';
+    viewer.setValue('// Premi ▶ Esegui per vedere il Verilog generato.\n');
+    $('console').textContent = '';
+    $('notice').hidden = true;
+    setTab('v');
+    return;
+  }
+  if (r.notice) { $('notice').innerHTML = r.notice; setTab('v'); return; }
+  const names = Object.keys(r.files || {});
+  $('fileSel').innerHTML = names.map(n => '<option>' + esc(n) + '</option>').join('');
+  if (names.length) viewer.setValue(r.files[names[0]]);
+  else viewer.setValue(r.ok ? '// Nessun file Verilog: questa lezione esegue una simulazione.\n// L’output è nella scheda Console.\n' : '// Elaborazione fallita: leggi l’errore nella scheda Console.\n');
+  $('console').innerHTML = colorConsole(r.console || '');
+  const wantConsole = !r.ok || !names.length || names.every(n => /simulazione/.test(n));
+  setTab(wantConsole ? 'c' : 'v');
+  if (!r.ok) {
+    const el = [...$('console').querySelectorAll('.e')].find(x => /DETECTED|VIOLATION|MISMATCH|error:|AssertionError|NO DRIVER|HIERARCHY/.test(x.textContent));
+    if (el) $('console').scrollTop = Math.max(0, el.offsetTop - 60);
+  } else $('console').scrollTop = 0;
+}
+
+async function run(){
+  if (busy || !L.length) return;
+  const l = L[idx];
+  const code = editor.getValue();
+  if (live) {
+    busy = true;
+    const t0 = performance.now();
+    const tick = setInterval(() => { $('status').innerHTML = '<span class="spin"></span>Compilazione… ' + ((performance.now() - t0) / 1000).toFixed(0) + ' s'; }, 250);
+    try {
+      const resp = await fetch('api/run', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Spinal-Tour': '1' }, body: JSON.stringify({ code }) });
+      const r = await resp.json();
+      showResult(r, 'compilato sul tuo computer');
+      $('status').textContent = (r.ok ? 'Fatto' : 'Errore') + ' in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s';
+      if (r.ok) markSeen(l.id);
+    } catch (e) {
+      $('status').textContent = 'Runner non raggiungibile: ' + e.message;
+    } finally { clearInterval(tick); busy = false; }
+    return;
+  }
+  const n = norm(code);
+  if (n === norm(l.starter)) {
+    showResult(l.outStarter, l.solution === l.starter ? 'output reale, precompilato' : 'codice di partenza · precompilato');
+    $('status').textContent = l.outStarter.ok ? 'Elaborazione riuscita' : 'Elaborazione fallita (atteso: leggi la console)';
+    markSeen(l.id);
+  } else if (n === norm(l.solution)) {
+    showResult(l.outSolution, 'soluzione · precompilato');
+    $('status').textContent = 'Elaborazione riuscita';
+    markSeen(l.id);
+  } else {
+    showResult({ notice:
+      '<p><b>Hai modificato il codice.</b> Questa pagina non può compilare Scala: mostra solo l’output reale del codice di partenza e della soluzione.</p>' +
+      '<p>Per compilare il tuo codice avvia il runner locale (pulsante in alto a destra). Intanto puoi confrontare il tuo lavoro con il Verilog della soluzione.</p>' +
+      '<p><button class="run" id="showSolOut">Mostra l’output della soluzione</button></p>' }, 'codice modificato');
+    $('status').textContent = 'Serve il runner locale per il codice modificato';
+    const b = document.getElementById('showSolOut');
+    if (b) b.onclick = () => { showResult(l.outSolution, 'soluzione · precompilato (non il tuo codice)'); };
+  }
+}
+
+function markSeen(id){ seen.add(id); store.set('seen', JSON.stringify([...seen])); renderToc(); }
+
+$('fileSel').onchange = () => { if (current && current.files) viewer.setValue(current.files[$('fileSel').value]); };
+$('tabV').onclick = () => setTab('v');
+$('tabC').onclick = () => setTab('c');
+$('runBtn').onclick = run;
+$('resetBtn').onclick = () => { const l = L[idx]; editor.setValue(l.starter); store.del('code:' + l.id); $('status').textContent = 'Codice di partenza ripristinato'; };
+$('solBtn').onclick = () => { const l = L[idx]; editor.setValue(l.solution); $('status').textContent = 'Soluzione caricata nell’editor (Reimposta per tornare indietro)'; };
+$('copyBtn').onclick = async () => {
+  try { await navigator.clipboard.writeText(editor.getValue()); $('status').textContent = 'Codice copiato'; }
+  catch (e) { editor.focus(); editor.execCommand('selectAll'); $('status').textContent = 'Copia non permessa: codice selezionato, usa Ctrl+C'; }
+};
+$('prev').onclick = () => go(idx - 1);
+$('next').onclick = () => go(idx + 1);
+function go(i){ if (i >= 0 && i < L.length) location.hash = L[i].id; }
+$('tocBtn').onclick = () => { renderToc(); $('tocDrawer').classList.add('open'); const a = $('toc').querySelector('[aria-current]'); if (a) a.scrollIntoView({ block: 'center' }); };
+$('tocDrawer').onclick = e => { if (e.target === $('tocDrawer') || e.target.closest('a')) $('tocDrawer').classList.remove('open'); };
+$('runnerBtn').onclick = () => $('runnerDrawer').classList.add('open');
+$('closeRunner').onclick = () => $('runnerDrawer').classList.remove('open');
+$('runnerDrawer').onclick = e => { if (e.target === $('runnerDrawer')) $('runnerDrawer').classList.remove('open'); };
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { $('tocDrawer').classList.remove('open'); $('runnerDrawer').classList.remove('open'); }
+  if (editor.hasFocus()) return;
+  if (e.target.closest && e.target.closest('input,select,textarea')) return;
+  if (e.key === 'PageDown' || (e.altKey && e.key === 'ArrowRight')) { e.preventDefault(); go(idx + 1); }
+  if (e.key === 'PageUp' || (e.altKey && e.key === 'ArrowLeft')) { e.preventDefault(); go(idx - 1); }
+});
+window.addEventListener('hashchange', route);
+function route(){
+  const id = location.hash.slice(1);
+  const i = L.findIndex(l => l.id === id);
+  if (i >= 0 && i !== idx) show(i);
+}
+
+function setMode(){
+  $('pill').classList.toggle('on', live);
+  $('modeLabel').textContent = live ? 'Runner locale' : 'Output precompilati';
+  $('runnerState').innerHTML = live
+    ? '<b>Runner locale attivo</b> (' + esc(liveInfo) + '): <i>Esegui</i> compila il codice dell’editor sul tuo computer.'
+    : '<b>Ora sei in modalità precompilata.</b>';
+}
+
+async function probe(){
+  try {
+    const r = await fetch('api/health', { headers: { 'X-Spinal-Tour': '1' } });
+    if (r.ok) { const j = await r.json(); if (j && j.tour === 'spinal') { live = true; liveInfo = 'SpinalHDL ' + j.spinal + (j.verilator ? ', Verilator presente' : ', Verilator assente'); } }
+  } catch (e) {}
+  setMode();
+}
+
+const startId = location.hash.slice(1) || store.get('last');
+const start = Math.max(0, L.findIndex(l => l.id === startId));
+setMode();
+show(start);
+probe();
+}
+</script>
+</body>
+</html>

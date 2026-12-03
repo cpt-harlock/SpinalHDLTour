@@ -1,0 +1,293 @@
+@@@@ lesson
+@@ id: counter-timeout
+@@ title: Counter e Timeout: il blink
+@@ section: Libreria
+@@ kind: esercizio
+@@ docs: Utils — Counter|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Libraries/utils.html#counter
+@@ docs: Utils — Timeout|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Libraries/utils.html#timeout
+@@ guide: §4 Sequential logic — Counters and timeouts
+@@theory
+Il "hello world" dell'FPGA è far lampeggiare un LED, e la libreria ha due mattoni che lo rendono una riga:
+
+```scala
+val c = Counter(10)          // conta 0..9
+when(cond) { c.increment() }
+c.value                      // valore attuale
+c.willOverflow               // vero nel ciclo in cui torna a 0
+c.clear()
+```
+
+`CounterFreeRun(n)` incrementa sempre da solo.
+
+```scala
+val t = Timeout(25000000)    // conta cicli
+when(t) { t.clear(); ... }   // t è un Bool: vero dopo N cicli
+```
+
+Il numero di cicli si calcola **in Scala** dalla frequenza: la ULX3S ha un oscillatore a 25 MHz, quindi mezzo secondo sono 12 500 000 cicli. Puoi anche scrivere `Timeout(500 ms)`: SpinalHDL converte usando la frequenza dichiarata del clock domain (`ClockDomain.current.frequency`), che imposti con `SpinalConfig(defaultClockDomainFrequency = FixedFrequency(25 MHz))`.
+
+Per un LED usa sempre valori parametrici: in simulazione vorrai contare fino a 10, non fino a 12 milioni.
+@@task
+Un blinker per 8 LED su una scheda a 25 MHz:
+
+- `leds(0)` commuta ogni `halfPeriod` cicli (usa `Timeout`);
+- gli altri 7 LED mostrano un contatore che avanza a ogni commutazione del LED 0 (un `Counter` a 7 bit con `increment()`).
+
+Il parametro `halfPeriod` si calcola in `Main` da frequenza e periodo voluto.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class Blinker(halfPeriod: BigInt) extends Component {
+  val io = new Bundle {
+    val leds = out Bits(8 bits)
+  }
+  val led = Reg(Bool()) init(False)
+  // TODO: Timeout + Counter
+  io.leds := led.asBits.resized
+}
+
+object Main extends App {
+  val clockHz  = 25000000
+  val blinkHz  = 2
+  SpinalVerilog(Blinker(halfPeriod = clockHz / blinkHz / 2))
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class Blinker(halfPeriod: BigInt) extends Component {
+  val io = new Bundle {
+    val leds = out Bits(8 bits)
+  }
+  val led     = Reg(Bool()) init(False)
+  val timeout = Timeout(halfPeriod)
+  val steps   = Counter(128)
+
+  when(timeout) {
+    timeout.clear()
+    led := !led
+    steps.increment()
+  }
+  io.leds := steps.value.asBits ## led
+}
+
+object Main extends App {
+  val clockHz  = 25000000
+  val blinkHz  = 2
+  SpinalVerilog(Blinker(halfPeriod = clockHz / blinkHz / 2))
+}
+
+@@@@ lesson
+@@ id: fsm
+@@ title: Macchine a stati: UART TX
+@@ section: Libreria
+@@ kind: esercizio
+@@ docs: State machine|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Libraries/fsm.html
+@@ guide: §7 The standard library — State machines
+@@theory
+La libreria `spinal.lib.fsm` scrive per te enumerazione degli stati, registro di stato e `switch`:
+
+```scala
+val fsm = new StateMachine {
+  val idle = new State with EntryPoint
+  val busy = new State
+
+  idle.whenIsActive {
+    when(io.start) { goto(busy) }
+  }
+  busy
+    .onEntry  { counter := 0 }
+    .whenIsActive {
+      counter := counter + 1
+      when(counter === 9) { goto(idle) }
+    }
+    .onExit   { done := True }
+}
+```
+
+- `whenIsActive` è la logica eseguita in ogni ciclo in cui lo stato è attivo;
+- `onEntry` / `onExit` sono eseguiti nel ciclo della transizione;
+- `fsm.isActive(stato)` dà un `Bool` utilizzabile fuori;
+- esistono anche `StateDelay` (stato che aspetta N cicli) e FSM annidate.
+
+Un trasmettitore UART 8N1 è l'esempio perfetto, e ti servirà davvero per la console del tuo SoC: start bit a 0, 8 bit dati **LSB first**, stop bit a 1, ognuno lungo `clockHz / baud` cicli. Il dato arriva su uno `Stream`: accetti un byte solo quando sei in `idle`.
+@@task
+Completa il trasmettitore. Hai già il generatore di *tick* di baud (`tick` vale 1 per un ciclo ogni `divider` cicli, e si riallinea con `restart`). Gli stati sono `idle`, `start`, `data`, `stop`:
+
+- `idle`: `txd` alto; quando arriva un byte (`fire`), salvalo in `shifter`, riallinea il baud e vai in `start`;
+- `start`: `txd` basso; al `tick` vai in `data` con `bitIndex := 0`;
+- `data`: `txd := shifter(bitIndex)`; al `tick` incrementa `bitIndex` e dopo l'ottavo bit vai in `stop`;
+- `stop`: `txd` alto; al `tick` torna in `idle`.
+
+`io.input.ready` è vero solo in `idle`.
+@@starter
+import spinal.core._
+import spinal.lib._
+import spinal.lib.fsm._
+
+case class UartTx(divider: Int) extends Component {
+  val io = new Bundle {
+    val input = slave Stream(Bits(8 bits))
+    val txd   = out Bool()
+  }
+  val baud = new Area {
+    val restart = False
+    val counter = Reg(UInt(log2Up(divider) bits)) init(0)
+    val tick    = counter === divider - 1
+    counter := counter + 1
+    when(tick || restart) { counter := 0 }
+  }
+  val shifter  = Reg(Bits(8 bits))
+  val bitIndex = Reg(UInt(3 bits))
+  val txd      = Reg(Bool()) init(True)
+  io.txd := txd
+
+  io.input.ready := False
+  val fsm = new StateMachine {
+    val idle  = new State with EntryPoint
+    val start, data, stop = new State
+
+    idle.whenIsActive {
+      txd := True
+      // TODO
+    }
+    // TODO: start, data, stop
+  }
+}
+
+object Main extends App {
+  SpinalVerilog(UartTx(divider = 25000000 / 115200))
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+import spinal.lib.fsm._
+
+case class UartTx(divider: Int) extends Component {
+  val io = new Bundle {
+    val input = slave Stream(Bits(8 bits))
+    val txd   = out Bool()
+  }
+  val baud = new Area {
+    val restart = False
+    val counter = Reg(UInt(log2Up(divider) bits)) init(0)
+    val tick    = counter === divider - 1
+    counter := counter + 1
+    when(tick || restart) { counter := 0 }
+  }
+  val shifter  = Reg(Bits(8 bits))
+  val bitIndex = Reg(UInt(3 bits))
+  val txd      = Reg(Bool()) init(True)
+  io.txd := txd
+
+  io.input.ready := False
+  val fsm = new StateMachine {
+    val idle  = new State with EntryPoint
+    val start, data, stop = new State
+
+    idle.whenIsActive {
+      txd := True
+      io.input.ready := True
+      when(io.input.valid) {
+        shifter := io.input.payload
+        baud.restart := True
+        goto(start)
+      }
+    }
+    start.whenIsActive {
+      txd := False
+      when(baud.tick) {
+        bitIndex := 0
+        goto(data)
+      }
+    }
+    data.whenIsActive {
+      txd := shifter(bitIndex)
+      when(baud.tick) {
+        bitIndex := bitIndex + 1
+        when(bitIndex === 7) { goto(stop) }
+      }
+    }
+    stop.whenIsActive {
+      txd := True
+      when(baud.tick) { goto(idle) }
+    }
+  }
+}
+
+object Main extends App {
+  SpinalVerilog(UartTx(divider = 25000000 / 115200))
+}
+
+@@@@ lesson
+@@ id: blackbox
+@@ title: BlackBox: usare Verilog esistente
+@@ section: Libreria
+@@ kind: esempio
+@@ docs: BlackBox|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Structuring/blackbox.html
+@@ guide: §11 BlackBoxes and FPGA integration
+@@theory
+Prima o poi dovrai usare un modulo che non è scritto in SpinalHDL: una PLL del vendor, un primitive di I/O, un IP Verilog esistente. Una `BlackBox` descrive solo **l'interfaccia** del modulo; SpinalHDL la istanzia nel Verilog generato senza conoscerne il contenuto.
+
+```scala
+class Ecp5Pll extends BlackBox {
+  addGeneric("CLKOP_DIV", 12)        // diventa un parameter Verilog
+  val io = new Bundle {
+    val CLKI  = in  Bool()
+    val CLKOP = out Bool()
+    val LOCK  = out Bool()
+  }
+  noIoPrefix()                      // porte senza "io_"
+  setDefinitionName("EHXPLLL")      // nome del modulo da istanziare
+}
+```
+
+Strumenti utili:
+
+- `mapClockDomain(clock = io.clk, reset = io.rst)` collega automaticamente il clock domain corrente alle porte della blackbox;
+- `addRTLPath("rtl/mio_modulo.v")` aggiunge il file sorgente alla lista per simulazione e sintesi;
+- `setBlackBoxName` / `setDefinitionName` per adattare i nomi.
+
+Nell'esempio una PLL generica produce un clock più veloce e un segnale `locked`; il resto del progetto gira nel nuovo dominio, tenuto in reset finché la PLL non è agganciata. È lo schema di partenza di qualunque toplevel per la ULX3S (lì il primitive reale è `EHXPLLL`, con parametri calcolati da `ecppll`).
+@@task
+È un esempio: eseguilo e guarda come la blackbox appare nel Verilog, con i suoi `parameter` e senza prefissi sulle porte. Nota anche il reset del dominio derivato, costruito da `!locked`.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+class VendorPll(inHz: Int, outHz: Int) extends BlackBox {
+  addGeneric("IN_HZ", inHz)
+  addGeneric("OUT_HZ", outHz)
+  val io = new Bundle {
+    val clk_in  = in  Bool()
+    val clk_out = out Bool()
+    val locked  = out Bool()
+  }
+  noIoPrefix()
+  setDefinitionName("vendor_pll")
+}
+
+case class Top() extends Component {
+  val io = new Bundle {
+    val clk25 = in  Bool()
+    val led   = out Bool()
+  }
+  val pll = new VendorPll(25000000, 50000000)
+  pll.io.clk_in := io.clk25
+
+  val coreDomain = ClockDomain(
+    clock  = pll.io.clk_out,
+    reset  = !pll.io.locked,
+    config = ClockDomainConfig(resetKind = ASYNC, resetActiveLevel = HIGH)
+  )
+  val core = new ClockingArea(coreDomain) {
+    val counter = Reg(UInt(26 bits)) init(0)
+    counter := counter + 1
+  }
+  io.led := core.counter.msb
+}
+
+object Main extends App {
+  SpinalVerilog(Top().setDefinitionName("ulx3s_top"))
+}

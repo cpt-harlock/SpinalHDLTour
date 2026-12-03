@@ -1,0 +1,266 @@
+@@@@ lesson
+@@ id: sottocomponenti
+@@ title: Sottocomponenti
+@@ section: Gerarchia e generazione
+@@ kind: esercizio
+@@ docs: Components hierarchy|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Structuring/components_hierarchy.html
+@@ docs: Hierarchy violation|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Design%20errors/hierarchy_violation.html
+@@ guide: §2 Core building blocks — Hierarchy and interfaces
+@@theory
+Istanziare un sottocomponente è creare un oggetto Scala: `val fa = FullAdder()`. Le sue porte si raggiungono come campi: `fa.io.a := ...`.
+
+Le regole di gerarchia, controllate all'elaborazione:
+
+- dal padre puoi **leggere** le uscite del figlio e **pilotare** i suoi ingressi;
+- non puoi leggere segnali interni di un figlio, né pilotarne le uscite (*HIERARCHY VIOLATION*);
+- un ingresso di un figlio deve essere sempre pilotato.
+
+Siccome un componente è un oggetto, puoi crearne quanti ne vuoi con le collezioni Scala:
+
+```scala
+val stages = List.fill(4)(FullAdder())
+for (i <- 0 until 4) { stages(i).io.a := io.a(i) }
+```
+
+e collegarli in catena con `zip`, `sliding` o un semplice indice. Nel Verilog ogni istanza diventa un modulo istanziato con nome derivato dalla variabile (`stages_0`, `stages_1`…).
+
+Quando due interfacce hanno gli stessi nomi e direzioni compatibili, `a <> b` le collega in un colpo: lo useremo con `Stream`.
+@@task
+Costruisci un **ripple-carry adder** a `width` bit usando `width` istanze di `FullAdder` (già fornito). Il carry d'ingresso `cin` entra nel primo stadio; il carry di ogni stadio va nel successivo; `cout` è il carry dell'ultimo.
+
+Suggerimento: tieni una `var carry: Bool = io.cin` Scala e aggiornala nel `for`: è una variabile *Scala* che punta di volta in volta a un filo diverso.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class FullAdder() extends Component {
+  val io = new Bundle {
+    val a, b, cin = in  Bool()
+    val sum, cout = out Bool()
+  }
+  io.sum  := io.a ^ io.b ^ io.cin
+  io.cout := (io.a & io.b) | (io.cin & (io.a ^ io.b))
+}
+
+case class RippleAdder(width: Int) extends Component {
+  val io = new Bundle {
+    val a, b = in  UInt(width bits)
+    val cin  = in  Bool()
+    val sum  = out UInt(width bits)
+    val cout = out Bool()
+  }
+  val stages = List.fill(width)(FullAdder())
+  // TODO: collega gli stadi
+  for (s <- stages) { s.io.a := False; s.io.b := False; s.io.cin := False }
+  io.sum  := 0
+  io.cout := False
+}
+
+object Main extends App {
+  SpinalVerilog(RippleAdder(4))
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class FullAdder() extends Component {
+  val io = new Bundle {
+    val a, b, cin = in  Bool()
+    val sum, cout = out Bool()
+  }
+  io.sum  := io.a ^ io.b ^ io.cin
+  io.cout := (io.a & io.b) | (io.cin & (io.a ^ io.b))
+}
+
+case class RippleAdder(width: Int) extends Component {
+  val io = new Bundle {
+    val a, b = in  UInt(width bits)
+    val cin  = in  Bool()
+    val sum  = out UInt(width bits)
+    val cout = out Bool()
+  }
+  val stages = List.fill(width)(FullAdder())
+  var carry: Bool = io.cin
+  for ((s, i) <- stages.zipWithIndex) {
+    s.io.a   := io.a(i)
+    s.io.b   := io.b(i)
+    s.io.cin := carry
+    io.sum(i) := s.io.sum
+    carry = s.io.cout
+  }
+  io.cout := carry
+}
+
+object Main extends App {
+  SpinalVerilog(RippleAdder(4))
+}
+
+@@@@ lesson
+@@ id: parametri
+@@ title: Parametri e configurazioni
+@@ section: Gerarchia e generazione
+@@ kind: esercizio
+@@ docs: Parametrization|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Structuring/parametrization.html
+@@ guide: §10 Elaboration-time programming — Configs as case classes
+@@theory
+In Verilog la parametrizzazione passa per `parameter` e `generate`. In SpinalHDL i parametri sono **normali argomenti Scala**, e il Verilog generato ha già tutti i valori risolti: per ogni combinazione di parametri ottieni un modulo dedicato.
+
+Quando i parametri crescono, si raccolgono in una `case class` di configurazione, lo stile usato in tutti i progetti grandi (VexiiRiscv incluso):
+
+```scala
+case class FifoConfig(width: Int, depth: Int, withCount: Boolean = true) {
+  require(isPow2(depth), "depth deve essere potenza di 2")
+  def addrWidth = log2Up(depth)
+}
+```
+
+Vantaggi: valori di default, metodi derivati, controlli con `require` che falliscono **all'elaborazione** con un messaggio chiaro, e la possibilità di passare una sola cosa ai sottocomponenti.
+
+L'hardware opzionale si fa con `if` Scala o con `generate`-like:
+
+```scala
+val count = cfg.withCount generate out UInt(8 bits)  // null se false
+```
+
+Ricorda la distinzione: `if (cfg.withCount)` decide se il circuito *esiste*, `when(...)` decide cosa fa il circuito.
+@@task
+Una **linea di ritardo** configurabile: `DelayConfig(width, depth, withTap)`.
+
+- `dout` è `din` ritardato di `depth` cicli (catena di `depth` registri);
+- se `withTap` è vero esiste anche l'uscita `tap`, il valore a metà catena (`depth / 2` cicli);
+- `require(depth >= 2)`.
+
+Costruisci la catena con un `Vec` di registri e un `for`. La libreria offre già `Delay` e `History`, ma qui scrivila a mano.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class DelayConfig(width: Int, depth: Int, withTap: Boolean) {
+  // TODO: require
+}
+
+case class DelayLine(cfg: DelayConfig) extends Component {
+  val io = new Bundle {
+    val din  = in  UInt(cfg.width bits)
+    val dout = out UInt(cfg.width bits)
+    val tap  = cfg.withTap generate (out UInt(cfg.width bits))
+  }
+  // TODO: catena di registri
+  io.dout := io.din
+  if (cfg.withTap) io.tap := io.din
+}
+
+object Main extends App {
+  SpinalVerilog(DelayLine(DelayConfig(width = 8, depth = 4, withTap = true)))
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class DelayConfig(width: Int, depth: Int, withTap: Boolean) {
+  require(depth >= 2, "depth must be >= 2")
+}
+
+case class DelayLine(cfg: DelayConfig) extends Component {
+  val io = new Bundle {
+    val din  = in  UInt(cfg.width bits)
+    val dout = out UInt(cfg.width bits)
+    val tap  = cfg.withTap generate (out UInt(cfg.width bits))
+  }
+  val chain = Vec(Reg(UInt(cfg.width bits)) init(0), cfg.depth)
+  chain(0) := io.din
+  for (i <- 1 until cfg.depth) chain(i) := chain(i - 1)
+
+  io.dout := chain.last
+  if (cfg.withTap) io.tap := chain(cfg.depth / 2 - 1)
+}
+
+object Main extends App {
+  SpinalVerilog(DelayLine(DelayConfig(width = 8, depth = 4, withTap = true)))
+}
+
+@@@@ lesson
+@@ id: scala-generatore
+@@ title: Scala come generatore
+@@ section: Gerarchia e generazione
+@@ kind: esercizio
+@@ docs: Function|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Structuring/function.html
+@@ docs: Area|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Structuring/area.html
+@@ guide: §10 Elaboration-time programming — Functions that return hardware
+@@theory
+Qui sta la vera differenza con Verilog e VHDL. Una **funzione Scala che restituisce hardware** è un generatore riutilizzabile: ogni volta che la chiami, istanzia nuovo hardware nel punto in cui la chiami.
+
+```scala
+def max(a: UInt, b: UInt): UInt = Mux(a > b, a, b)
+```
+
+Le funzioni possono essere **ricorsive**: la ricorsione gira durante l'elaborazione e si "srotola" in una struttura ad albero. Possono prendere funzioni come argomento (come fa `reduceBalancedTree`), creare registri, restituire `Bundle`.
+
+Per raggruppare logica e dare nomi chiari usa le `Area`:
+
+```scala
+val decode = new Area {
+  val isLoad  = opcode === 3
+  val isStore = opcode === 35
+}
+// nel Verilog: decode_isLoad, decode_isStore
+```
+
+È esattamente così che è scritta VexiiRiscv: tantissime funzioni e aree, pochi componenti. Il Verilog generato risulta piatto ma con nomi che riflettono la struttura Scala.
+
+Nel resto del tour trovi molte funzioni già pronte in `spinal.lib`: `CountOne`, `OHToUInt`, `LeastSignificantBitSet`, `Delay`, `BufferCC`… vale la pena sfogliare la pagina *Utils* della documentazione.
+@@task
+Scrivi una funzione **ricorsiva** `popcount(b: Bits): UInt` che conta i bit a 1 dividendo il vettore a metà e sommando i due risultati con `+^` (così la larghezza cresce di un bit per livello). Caso base: un solo bit, che diventa un `UInt` da 1 bit.
+
+Usala per l'uscita `ones`, e confronta con `CountOne` della libreria sull'uscita `onesLib`. Guarda nel Verilog la forma ad albero.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class PopCount() extends Component {
+  val io = new Bundle {
+    val data    = in  Bits(16 bits)
+    val ones    = out UInt(5 bits)
+    val onesLib = out UInt(5 bits)
+  }
+
+  def popcount(b: Bits): UInt = {
+    // TODO: caso base e passo ricorsivo
+    U(0, 1 bits)
+  }
+
+  io.ones    := popcount(io.data).resized
+  io.onesLib := CountOne(io.data).resized
+}
+
+object Main extends App {
+  SpinalVerilog(PopCount())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class PopCount() extends Component {
+  val io = new Bundle {
+    val data    = in  Bits(16 bits)
+    val ones    = out UInt(5 bits)
+    val onesLib = out UInt(5 bits)
+  }
+
+  def popcount(b: Bits): UInt = {
+    val w = b.getWidth
+    if (w == 1) b.asUInt
+    else {
+      val hi = popcount(b(w - 1 downto w / 2))
+      val lo = popcount(b(w / 2 - 1 downto 0))
+      hi +^ lo
+    }
+  }
+
+  io.ones    := popcount(io.data).resized
+  io.onesLib := CountOne(io.data).resized
+}
+
+object Main extends App {
+  SpinalVerilog(PopCount())
+}

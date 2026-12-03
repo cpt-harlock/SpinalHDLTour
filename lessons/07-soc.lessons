@@ -1,0 +1,304 @@
+@@@@ lesson
+@@ id: apb-periferica
+@@ title: Una periferica su APB3
+@@ section: Verso il SoC
+@@ kind: esercizio
+@@ docs: Bus slave factory|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Libraries/bus_slave_factory.html
+@@ guide: §7 The standard library — Writing a peripheral: BusSlaveFactory and RegIf
+@@theory
+In un SoC la CPU parla con le periferiche tramite registri mappati in memoria. Scrivere a mano la decodifica degli indirizzi è noioso e fonte di errori; in SpinalHDL si usa una **BusSlaveFactory**, che genera la logica per qualunque bus supportato (APB3, AXI4-Lite, Wishbone, BMB, TileLink…):
+
+```scala
+val bus  = Apb3SlaveFactory(io.apb)
+val ctrl = bus.createReadAndWrite(Bits(8 bits), address = 0x00) init(0)
+bus.read(io.status, address = 0x04)          // registro in sola lettura
+bus.onWrite(0x08) { counter := 0 }           // azione su scrittura
+bus.drive(io.mode, address = 0x0C)           // pilota un segnale esistente
+```
+
+Ogni chiamata aggiunge una voce alla mappa dei registri; la factory genera la logica alla fine dell'elaborazione del componente. Con `bitOffset` puoi mettere più campi nello stesso registro a 32 bit.
+
+APB3 è il bus più semplice della famiglia AMBA: transazioni in due fasi (`PSEL` poi `PENABLE`), nessun burst, ideale per periferiche lente come GPIO, UART e timer. Nei SoC di SpinalHDL (Briey, Murax, e le periferiche usate con VexRiscv/VexiiRiscv) è usato esattamente così, dietro un bridge dal bus principale.
+
+Se hai bisogno anche della documentazione automatica della mappa registri (header C, HTML), c'è un'alternativa più ricca: **RegIf** (`BusInterface`), citata nella guida.
+@@task
+Una periferica "LED e pulsanti" a 32 bit:
+
+| Offset | Accesso | Contenuto |
+|---|---|---|
+| `0x00` | R/W | LED (8 bit), reset a 0 |
+| `0x04` | R | pulsanti (4 bit), **sincronizzati** con `BufferCC` |
+| `0x08` | R | contatore libero a 32 bit |
+| `0x0C` | W | qualunque scrittura azzera il contatore |
+
+Il registro LED c'è già; aggiungi gli altri tre.
+@@starter
+import spinal.core._
+import spinal.lib._
+import spinal.lib.bus.amba3.apb._
+
+case class LedButtons() extends Component {
+  val io = new Bundle {
+    val apb     = slave(Apb3(Apb3Config(addressWidth = 8, dataWidth = 32)))
+    val leds    = out Bits(8 bits)
+    val buttons = in  Bits(4 bits)
+  }
+  val bus  = Apb3SlaveFactory(io.apb)
+  val leds = bus.createReadAndWrite(Bits(8 bits), address = 0x00) init(0)
+  io.leds := leds
+
+  // TODO: pulsanti, contatore, azzeramento
+}
+
+object Main extends App {
+  SpinalVerilog(LedButtons())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+import spinal.lib.bus.amba3.apb._
+
+case class LedButtons() extends Component {
+  val io = new Bundle {
+    val apb     = slave(Apb3(Apb3Config(addressWidth = 8, dataWidth = 32)))
+    val leds    = out Bits(8 bits)
+    val buttons = in  Bits(4 bits)
+  }
+  val bus  = Apb3SlaveFactory(io.apb)
+  val leds = bus.createReadAndWrite(Bits(8 bits), address = 0x00) init(0)
+  io.leds := leds
+
+  bus.read(BufferCC(io.buttons), address = 0x04)
+
+  val counter = Reg(UInt(32 bits)) init(0)
+  counter := counter + 1
+  bus.read(counter, address = 0x08)
+  bus.onWrite(0x0C) { counter := 0 }
+}
+
+object Main extends App {
+  SpinalVerilog(LedButtons())
+}
+
+@@@@ lesson
+@@ id: mini-soc
+@@ title: Un mini SoC: decoder APB
+@@ section: Verso il SoC
+@@ kind: esercizio
+@@ docs: Bus slave factory|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Libraries/bus_slave_factory.html
+@@ guide: §7 The standard library — Buses and SoC building blocks
+@@theory
+Con più periferiche serve un **decoder**: riceve il bus dal master (la CPU, o un bridge) e attiva la periferica giusta in base all'indirizzo.
+
+```scala
+Apb3Decoder(
+  master = io.apb,
+  slaves = List(
+    gpio.io.apb  -> SizeMapping(0x000, 256),
+    timer.io.apb -> SizeMapping(0x100, 256)
+  )
+)
+```
+
+`SizeMapping(base, size)` descrive una finestra di indirizzi. Ogni periferica vede solo gli indirizzi **relativi** alla sua finestra, per questo le periferiche hanno `addressWidth` più piccolo del bus principale (il decoder lo verifica con un `assert`).
+
+È la struttura di Murax, il piccolo SoC di riferimento di VexRiscv: CPU → bridge → `Apb3Decoder` → GPIO, UART, timer. Nel tuo SoC su ULX3S o Artix la parte "CPU" sarà VexiiRiscv, ma la parte periferiche si scrive esattamente così.
+
+Le periferiche possono essere tue (come la lezione precedente) o della libreria: `Apb3Gpio`, `Apb3UartCtrl`, timer, controller SPI e I²C sono già pronti in `spinal.lib`.
+@@task
+Il toplevel espone un bus APB3 con 12 bit di indirizzo. Istanzia **due** periferiche `LedButtons` (quella della lezione precedente, già inclusa) e mappale a `0x000` e `0x100`, 256 byte ciascuna, con `Apb3Decoder`. I LED delle due periferiche escono concatenati su `leds` (16 bit), i pulsanti sono condivisi.
+@@starter
+import spinal.core._
+import spinal.lib._
+import spinal.lib.bus.amba3.apb._
+import spinal.lib.bus.misc.SizeMapping
+
+case class LedButtons() extends Component {
+  val io = new Bundle {
+    val apb     = slave(Apb3(Apb3Config(addressWidth = 8, dataWidth = 32)))
+    val leds    = out Bits(8 bits)
+    val buttons = in  Bits(4 bits)
+  }
+  val bus  = Apb3SlaveFactory(io.apb)
+  val leds = bus.createReadAndWrite(Bits(8 bits), address = 0x00) init(0)
+  io.leds := leds
+  bus.read(BufferCC(io.buttons), address = 0x04)
+}
+
+case class MiniSoc() extends Component {
+  val io = new Bundle {
+    val apb     = slave(Apb3(Apb3Config(addressWidth = 12, dataWidth = 32)))
+    val leds    = out Bits(16 bits)
+    val buttons = in  Bits(4 bits)
+  }
+  val p0 = LedButtons()
+  val p1 = LedButtons()
+  p0.io.buttons := io.buttons
+  p1.io.buttons := io.buttons
+  io.leds := p1.io.leds ## p0.io.leds
+
+  // TODO: Apb3Decoder
+  p0.io.apb.PADDR := 0; p0.io.apb.PSEL := 0; p0.io.apb.PENABLE := False
+  p0.io.apb.PWRITE := False; p0.io.apb.PWDATA := 0
+  p1.io.apb.PADDR := 0; p1.io.apb.PSEL := 0; p1.io.apb.PENABLE := False
+  p1.io.apb.PWRITE := False; p1.io.apb.PWDATA := 0
+  io.apb.PREADY := True; io.apb.PRDATA := 0; io.apb.PSLVERROR := False
+}
+
+object Main extends App {
+  SpinalVerilog(MiniSoc())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+import spinal.lib.bus.amba3.apb._
+import spinal.lib.bus.misc.SizeMapping
+
+case class LedButtons() extends Component {
+  val io = new Bundle {
+    val apb     = slave(Apb3(Apb3Config(addressWidth = 8, dataWidth = 32)))
+    val leds    = out Bits(8 bits)
+    val buttons = in  Bits(4 bits)
+  }
+  val bus  = Apb3SlaveFactory(io.apb)
+  val leds = bus.createReadAndWrite(Bits(8 bits), address = 0x00) init(0)
+  io.leds := leds
+  bus.read(BufferCC(io.buttons), address = 0x04)
+}
+
+case class MiniSoc() extends Component {
+  val io = new Bundle {
+    val apb     = slave(Apb3(Apb3Config(addressWidth = 12, dataWidth = 32)))
+    val leds    = out Bits(16 bits)
+    val buttons = in  Bits(4 bits)
+  }
+  val p0 = LedButtons()
+  val p1 = LedButtons()
+  p0.io.buttons := io.buttons
+  p1.io.buttons := io.buttons
+  io.leds := p1.io.leds ## p0.io.leds
+
+  Apb3Decoder(
+    master = io.apb,
+    slaves = List(
+      p0.io.apb -> SizeMapping(0x000, 256),
+      p1.io.apb -> SizeMapping(0x100, 256)
+    )
+  )
+}
+
+object Main extends App {
+  SpinalVerilog(MiniSoc())
+}
+
+@@@@ lesson
+@@ id: plugin
+@@ title: Plugin e Fiber, lo stile di VexiiRiscv
+@@ section: Verso il SoC
+@@ kind: esercizio
+@@ guide: §7 The standard library — Plugins and Fiber: composable designs
+@@theory
+VexiiRiscv non è un grande componente con tanti parametri: è un **host** a cui si aggiungono **plugin**, ognuno dei quali contribuisce un pezzo di hardware (fetch, decoder, ALU, MMU, cache…). Aggiungere un'istruzione o togliere un'unità significa aggiungere o togliere un plugin dalla lista.
+
+Il meccanismo, in `spinal.lib.misc.plugin`:
+
+- un `PluginHost` (di solito dentro un `Component`) raccoglie i plugin con `host.asHostOf(p1, p2, ...)`;
+- un plugin estende `FiberPlugin` e trova gli altri con `host[AltroPlugin]`;
+- l'elaborazione avviene in **fasi** gestite da *fiber* (coroutine di elaborazione): `during setup { ... }` gira per primo, `during build new Area { ... }` dopo, quando tutti hanno finito il setup;
+- con i **lock** un plugin può dire "non costruire ancora il tuo hardware, devo prima registrare qualcosa da te": `retain()` in setup, `release()` quando ha finito.
+
+È così che, per esempio, ogni plugin di esecuzione registra i propri opcode presso il decoder prima che il decoder generi la sua logica. Il codice a destra mostra il pattern in piccolo: un plugin possiede un registro, altri plugin vi aggiungono incrementi, e il plugin proprietario genera la somma solo quando tutti hanno parlato.
+
+Nel Verilog vedrai un solo modulo con nomi che riflettono i plugin (`CounterPlugin_logic_value`…): i plugin sono struttura Scala, non gerarchia RTL.
+@@task
+Il `CounterPlugin` somma a ogni ciclo tutti gli incrementi registrati in `increments`, ma solo dopo che i plugin che lo hanno *trattenuto* (con il lock) hanno finito. Il plugin `StepBy` ne registra uno.
+
+Aggiungi all'host **un secondo** `StepBy(5)` e un nuovo plugin `StepWhen(n)` che registra un incremento di `n` **solo quando** l'ingresso `boost` è alto (suggerimento: registra `Mux(boost, U(n), U(0))`; l'ingresso `boost` lo crei nel plugin con `in Bool()` dentro la build area). Esegui e verifica nel Verilog che la somma contenga tutti i contributi.
+@@starter
+import spinal.core._
+import spinal.core.fiber.Lock
+import spinal.lib._
+import spinal.lib.misc.plugin._
+import scala.collection.mutable.ArrayBuffer
+
+class CounterPlugin extends FiberPlugin {
+  val lock = Lock()
+  val increments = ArrayBuffer[UInt]()
+  val logic = during build new Area {
+    lock.await()                       // aspetta che tutti abbiano registrato
+    val value = Reg(UInt(16 bits)) init(0)
+    value := value + increments.map(_.resize(16)).reduce(_ + _)
+    val output = out(CombInit(value))
+  }
+}
+
+class StepBy(n: Int) extends FiberPlugin {
+  during setup { host[CounterPlugin].lock.retain() }
+  val logic = during build new Area {
+    host[CounterPlugin].increments += U(n, 8 bits)
+    host[CounterPlugin].lock.release()
+  }
+}
+
+// TODO: StepWhen(n)
+
+class Core extends Component {
+  val host = new PluginHost()
+  host.asHostOf(
+    new CounterPlugin,
+    new StepBy(1)
+    // TODO: altri plugin
+  )
+}
+
+object Main extends App {
+  SpinalVerilog(new Core)
+}
+@@solution
+import spinal.core._
+import spinal.core.fiber.Lock
+import spinal.lib._
+import spinal.lib.misc.plugin._
+import scala.collection.mutable.ArrayBuffer
+
+class CounterPlugin extends FiberPlugin {
+  val lock = Lock()
+  val increments = ArrayBuffer[UInt]()
+  val logic = during build new Area {
+    lock.await()                       // aspetta che tutti abbiano registrato
+    val value = Reg(UInt(16 bits)) init(0)
+    value := value + increments.map(_.resize(16)).reduce(_ + _)
+    val output = out(CombInit(value))
+  }
+}
+
+class StepBy(n: Int) extends FiberPlugin {
+  during setup { host[CounterPlugin].lock.retain() }
+  val logic = during build new Area {
+    host[CounterPlugin].increments += U(n, 8 bits)
+    host[CounterPlugin].lock.release()
+  }
+}
+
+class StepWhen(n: Int) extends FiberPlugin {
+  during setup { host[CounterPlugin].lock.retain() }
+  val logic = during build new Area {
+    val boost = in Bool()
+    host[CounterPlugin].increments += Mux(boost, U(n, 8 bits), U(0, 8 bits))
+    host[CounterPlugin].lock.release()
+  }
+}
+
+class Core extends Component {
+  val host = new PluginHost()
+  host.asHostOf(
+    new CounterPlugin,
+    new StepBy(1),
+    new StepBy(5),
+    new StepWhen(10)
+  )
+}
+
+object Main extends App {
+  SpinalVerilog(new Core)
+}

@@ -1,0 +1,553 @@
+@@@@ lesson
+@@ id: benvenuto
+@@ title: Benvenuto
+@@ section: Primi passi
+@@ kind: esempio
+@@ docs: Components hierarchy|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Structuring/components_hierarchy.html
+@@ guide: §1 What SpinalHDL is and how to set it up
+@@theory
+Questo è un tour di **SpinalHDL** sul modello di *A Tour of Go*: ogni pagina ha a sinistra la spiegazione e l'esercizio, a destra un editor con codice che puoi modificare, e sotto l'output: il **Verilog generato** e la **console** dell'elaborazione.
+
+SpinalHDL è una libreria Scala. Il tuo programma Scala **gira una volta sola**, al momento dell'*elaborazione*: costruisce in memoria un grafo di hardware (segnali, registri, mux), SpinalHDL lo controlla (larghezze, latch, attraversamenti di clock domain, loop combinatori) e lo scrive come Verilog, SystemVerilog o VHDL.
+
+Il modello mentale da tenere sempre presente:
+
+- **Scala è il generatore**: `if`, `for`, funzioni, classi girano durante l'elaborazione e decidono *quale* hardware esiste.
+- **I tipi SpinalHDL sono l'hardware**: `Bool`, `UInt`, `Reg`, `when` descrivono fili e flip-flop che esisteranno nel chip.
+
+Non è HLS: descrivi ancora tu ogni registro e ogni mux, ciclo per ciclo. Il Verilog prodotto non ha overhead rispetto a quello scritto a mano.
+
+Nel codice a destra:
+
+- `Component` corrisponde a un `module` Verilog;
+- le porte stanno in un `Bundle` chiamato per convenzione `io`, e diventano `io_a`, `io_b`, `io_y`;
+- `SpinalVerilog(...)` elabora il componente e scrive `AndGate.v`.
+
+**Come usare il tour.** *Esegui* (o `Ctrl+Invio`) compila il codice. Nella versione pubblicata l'output è precompilato: vedi il Verilog reale del codice di partenza e della soluzione. Con il **runner locale** (istruzioni nel menu *Runner*) compili il *tuo* codice sul tuo computer. Il codice che scrivi resta salvato in questo browser.
+@@task
+Esegui il codice così com'è e guarda il Verilog. Poi, se hai il runner locale, prova a cambiare `&` in `|` o in `^` e rieseguire: osserva come cambia solo l'`assign`.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class AndGate() extends Component {
+  val io = new Bundle {
+    val a, b = in Bool()
+    val y = out Bool()
+  }
+  io.y := io.a & io.b
+}
+
+object Main extends App {
+  SpinalVerilog(AndGate())
+}
+
+@@@@ lesson
+@@ id: componenti-e-io
+@@ title: Componenti e porte
+@@ section: Primi passi
+@@ kind: esercizio
+@@ docs: Input / output definition|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Structuring/components_hierarchy.html#input-output-definition
+@@ guide: §2 Core building blocks — Hierarchy and interfaces
+@@theory
+Un componente è una classe Scala che estende `Component`. Tutto ciò che dichiari nel suo corpo diventa hardware *dentro* quel modulo.
+
+Le porte si dichiarano con `in` e `out` dentro un `Bundle`:
+
+```scala
+val io = new Bundle {
+  val a     = in  Bool()
+  val data  = in  UInt(8 bits)
+  val ready = out Bool()
+}
+```
+
+Alcune regole che SpinalHDL controlla al posto tuo:
+
+- ogni `out` deve essere **pilotata** (altrimenti: *NO DRIVER ON*);
+- un `in` non si può assegnare dall'interno del componente;
+- il nome Verilog nasce dal nome Scala: `io.ready` → `io_ready`. Se il bundle si chiama diversamente, cambia il prefisso.
+
+L'assegnazione combinatoria si scrive `:=` (*destinazione := sorgente*). È l'equivalente di un `assign` Verilog, ma vedremo che si può usare anche dentro i blocchi condizionali.
+
+Usare `case class` invece di `class` è un'abitudine comune: niente `new`, e il nome del modulo resta pulito.
+@@task
+Completa un **half adder**: `sum` è lo XOR dei due ingressi, `carry` il loro AND. Gli operatori logici su `Bool` sono `&`, `|`, `^`, `!` (negazione).
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class HalfAdder() extends Component {
+  val io = new Bundle {
+    val a, b  = in Bool()
+    val sum   = out Bool()
+    val carry = out Bool()
+  }
+  // TODO: sostituisci le costanti con la logica corretta
+  io.sum   := False
+  io.carry := False
+}
+
+object Main extends App {
+  SpinalVerilog(HalfAdder())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class HalfAdder() extends Component {
+  val io = new Bundle {
+    val a, b  = in Bool()
+    val sum   = out Bool()
+    val carry = out Bool()
+  }
+  io.sum   := io.a ^ io.b
+  io.carry := io.a & io.b
+}
+
+object Main extends App {
+  SpinalVerilog(HalfAdder())
+}
+
+@@@@ lesson
+@@ id: tipi-base
+@@ title: Tipi base: Bool, Bits, UInt, SInt
+@@ section: Primi passi
+@@ kind: esercizio
+@@ docs: UInt / SInt|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Data%20types/Int.html
+@@ docs: Bits|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Data%20types/bits.html
+@@ guide: §2 Core building blocks — Hardware types
+@@theory
+I quattro tipi che userai sempre:
+
+| Tipo | Significato | Dichiarazione | Costante |
+|---|---|---|---|
+| `Bool` | un bit | `Bool()` | `True`, `False` |
+| `Bits` | vettore senza aritmetica | `Bits(8 bits)` | `B"8'xA5"`, `B(5, 8 bits)` |
+| `UInt` | intero senza segno | `UInt(8 bits)` | `U(200, 8 bits)`, `U"8'd200"` |
+| `SInt` | intero con segno (complemento a 2) | `SInt(8 bits)` | `S(-3, 8 bits)` |
+
+Distingui sempre **dichiarazione** (un segnale di una certa larghezza) e **letterale** (una costante con un valore). `8 bits` è un `Int` Scala trasformato in larghezza: è fissata all'elaborazione.
+
+SpinalHDL è severo con le larghezze: assegnare un `UInt(8 bits)` a un `UInt(16 bits)` dà *WIDTH MISMATCH*. Le conversioni sono esplicite:
+
+- `x.resize(16)` (o `x.resized`, che prende la larghezza dalla destinazione): per `UInt` estende con zeri, per `SInt` replica il segno;
+- `x.asUInt`, `x.asSInt`, `x.asBits`: reinterpretano i bit, stessa larghezza;
+- `x(3 downto 0)` estrae un intervallo, `x.msb` / `x.lsb` il bit più/meno significativo.
+
+`Bits` non ha `+`: se ti serve aritmetica, converti prima in `UInt` o `SInt`. È una scelta voluta, che rende visibili le intenzioni.
+@@task
+Il componente riceve un byte `raw`. Produci:
+
+- `zext`: `raw` interpretato come numero senza segno ed esteso a 16 bit;
+- `sext`: `raw` interpretato con segno ed esteso a 16 bit;
+- `lowNibble`: i 4 bit meno significativi, come `Bits`.
+
+Confronta poi nel Verilog come appaiono le due estensioni.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class Extender() extends Component {
+  val io = new Bundle {
+    val raw       = in  Bits(8 bits)
+    val zext      = out UInt(16 bits)
+    val sext      = out SInt(16 bits)
+    val lowNibble = out Bits(4 bits)
+  }
+  // TODO
+  io.zext      := 0
+  io.sext      := 0
+  io.lowNibble := 0
+}
+
+object Main extends App {
+  SpinalVerilog(Extender())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class Extender() extends Component {
+  val io = new Bundle {
+    val raw       = in  Bits(8 bits)
+    val zext      = out UInt(16 bits)
+    val sext      = out SInt(16 bits)
+    val lowNibble = out Bits(4 bits)
+  }
+  io.zext      := io.raw.asUInt.resized
+  io.sext      := io.raw.asSInt.resize(16)
+  io.lowNibble := io.raw(3 downto 0)
+}
+
+object Main extends App {
+  SpinalVerilog(Extender())
+}
+
+@@@@ lesson
+@@ id: operatori
+@@ title: Operatori e larghezze
+@@ section: Primi passi
+@@ kind: esercizio
+@@ docs: UInt / SInt — arithmetic|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Data%20types/Int.html#arithmetic
+@@ docs: Width mismatch|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Design%20errors/width_mismatch.html
+@@ guide: §2 Core building blocks — Operators by type
+@@theory
+Gli operatori aritmetici hanno regole di larghezza precise, ed è qui che SpinalHDL differisce di più dal Verilog, dove i bit in eccesso spariscono in silenzio.
+
+| Operatore | Risultato |
+|---|---|
+| `a + b`, `a - b` | larghezza `max(wa, wb)`, il riporto si perde |
+| `a +^ b`, `a -^ b` | larghezza `max(wa, wb) + 1`, il riporto è conservato |
+| `a +\| b` | somma con **saturazione** al massimo rappresentabile |
+| `a * b` | larghezza `wa + wb` |
+| `a << n` (n intero Scala) | larghezza `wa + n` |
+| `a \|<< n` | shift che **mantiene** la larghezza |
+| `a ## b` | concatenazione, `a` nella parte alta, risultato `Bits` |
+
+Confronti (`===`, `=/=`, `<`, `>=`…) restituiscono `Bool`. Nota il triplo uguale: `==` è l'uguaglianza *Scala* fra oggetti, non hardware.
+
+Un'altra utility frequente: `x.subdivideIn(4 bits)` divide un vettore in un `Vec` di pezzi da 4 bit, e `.reverse` ne inverte l'ordine. È il modo più leggibile per fare un *byte swap*.
+@@task
+Due compiti in un componente:
+
+1. `sum` (8 bit) e `carry` (1 bit) devono essere il risultato di `a + b`, senza perdere il riporto. Suggerimento: `+^` e poi `msb`.
+2. `swapped` deve essere `word` con i due byte scambiati (es. `0x12AB` → `0xAB12`). Usa `##` oppure `subdivideIn`.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class Arith() extends Component {
+  val io = new Bundle {
+    val a, b    = in  UInt(8 bits)
+    val sum     = out UInt(8 bits)
+    val carry   = out Bool()
+    val word    = in  Bits(16 bits)
+    val swapped = out Bits(16 bits)
+  }
+  // TODO
+  io.sum     := io.a + io.b
+  io.carry   := False
+  io.swapped := io.word
+}
+
+object Main extends App {
+  SpinalVerilog(Arith())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class Arith() extends Component {
+  val io = new Bundle {
+    val a, b    = in  UInt(8 bits)
+    val sum     = out UInt(8 bits)
+    val carry   = out Bool()
+    val word    = in  Bits(16 bits)
+    val swapped = out Bits(16 bits)
+  }
+  val full = io.a +^ io.b          // 9 bit
+  io.sum   := full(7 downto 0)
+  io.carry := full.msb
+
+  io.swapped := io.word(7 downto 0) ## io.word(15 downto 8)
+  // in alternativa: io.word.subdivideIn(8 bits).reverse.asBits()
+}
+
+object Main extends App {
+  SpinalVerilog(Arith())
+}
+
+@@@@ lesson
+@@ id: assegnazioni
+@@ title: L'ultima assegnazione vince
+@@ section: Primi passi
+@@ kind: esercizio
+@@ docs: Semantic rules|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Semantic/rules.html
+@@ guide: §2 Core building blocks — Assignment rules
+@@theory
+In SpinalHDL **le istruzioni non sono sequenziali come nel software**: descrivono hardware che esiste tutto contemporaneamente. C'è però una regola d'ordine che rende il codice molto espressivo: se lo stesso segnale è assegnato più volte, **vince l'ultima assegnazione valida** (*last valid assignment wins*), proprio come in un `always @(*)` Verilog.
+
+```scala
+io.y := 0            // valore di default
+when(io.cond) {
+  io.y := 42         // sovrascrive il default quando cond è vera
+}
+```
+
+Questo diventa un mux: `y = cond ? 42 : 0`.
+
+Combinato con un `for` Scala, permette di costruire priorità senza scrivere a mano catene di `if`:
+
+```scala
+for (i <- 0 until 4) {
+  when(io.req(i)) { io.grant := i }   // i più alti vengono dopo → vincono
+}
+```
+
+Il `for` gira durante l'elaborazione e "srotola" quattro `when`: nel Verilog vedrai quattro mux in cascata, non un ciclo.
+
+Gli operatori di assegnazione:
+
+- `:=` assegnazione standard;
+- `\=` assegnazione "a variabile": il valore è visibile subito alle istruzioni successive (utile raramente, ad esempio per calcoli incrementali);
+- `<>` collega automaticamente due interfacce in base alla direzione (lo vedremo con le gerarchie).
+@@task
+Scrivi un **priority encoder** a 8 ingressi: `index` è la posizione del bit a 1 **più significativo** di `req`, e `valid` indica se almeno un bit è a 1. Se `req` è zero, `index` deve valere 0.
+
+Usa un valore di default e un `for` Scala: grazie alla regola dell'ultima assegnazione, l'ordine di iterazione decide la priorità.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class PriorityEncoder() extends Component {
+  val io = new Bundle {
+    val req   = in  Bits(8 bits)
+    val index = out UInt(3 bits)
+    val valid = out Bool()
+  }
+  io.index := 0
+  // TODO: un for da 0 a 7 con un when
+  io.valid := False
+}
+
+object Main extends App {
+  SpinalVerilog(PriorityEncoder())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class PriorityEncoder() extends Component {
+  val io = new Bundle {
+    val req   = in  Bits(8 bits)
+    val index = out UInt(3 bits)
+    val valid = out Bool()
+  }
+  io.index := 0
+  for (i <- 0 until 8) {
+    when(io.req(i)) { io.index := i }
+  }
+  io.valid := io.req.orR
+}
+
+object Main extends App {
+  SpinalVerilog(PriorityEncoder())
+}
+
+@@@@ lesson
+@@ id: when-mux
+@@ title: when, Mux e l'operatore ?
+@@ section: Primi passi
+@@ kind: esercizio
+@@ docs: When / Switch / Mux|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Semantic/when_switch.html
+@@ guide: §3 Combinational logic — when / switch / mux in detail
+@@theory
+`when` è l'`if` dell'hardware. La condizione è un `Bool` **hardware**, valutato a ogni istante nel circuito:
+
+```scala
+when(a > b) {
+  max := a
+} elsewhen (a === b) {
+  max := a
+} otherwise {
+  max := b
+}
+```
+
+Attenzione a non confonderlo con l'`if` Scala: `if (width > 8)` è valutato *una volta*, durante l'elaborazione, e decide se generare o no un pezzo di hardware. `when(x > 8)` genera un mux.
+
+Per selezioni semplici ci sono due forme compatte:
+
+- `Mux(cond, seTrue, seFalse)`;
+- `cond ? seTrue | seFalse`: stesso significato, sintassi più vicina al `?:` del Verilog.
+
+Dentro un `when` puoi assegnare più segnali e annidare altri `when`; ogni segnale assegnato solo in alcuni rami deve avere un default (lo vediamo tra due lezioni, con i *latch*).
+@@task
+Implementa un **saturatore**: `y` è `x` limitato all'intervallo `[lo, hi]`. Se `x < lo` esce `lo`, se `x > hi` esce `hi`, altrimenti `x`. Usa `when/elsewhen/otherwise`.
+
+Poi, per esercizio, calcola anche `isClipped` (vero quando `x` è fuori intervallo) con l'operatore `? |` o con `Mux`, anche se qui basterebbe un OR.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class Clamp() extends Component {
+  val io = new Bundle {
+    val x, lo, hi = in  SInt(12 bits)
+    val y         = out SInt(12 bits)
+    val isClipped = out Bool()
+  }
+  // TODO
+  io.y := io.x
+  io.isClipped := False
+}
+
+object Main extends App {
+  SpinalVerilog(Clamp())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class Clamp() extends Component {
+  val io = new Bundle {
+    val x, lo, hi = in  SInt(12 bits)
+    val y         = out SInt(12 bits)
+    val isClipped = out Bool()
+  }
+  when(io.x < io.lo) {
+    io.y := io.lo
+  } elsewhen (io.x > io.hi) {
+    io.y := io.hi
+  } otherwise {
+    io.y := io.x
+  }
+  val outside = io.x < io.lo || io.x > io.hi
+  io.isClipped := outside ? True | False
+}
+
+object Main extends App {
+  SpinalVerilog(Clamp())
+}
+
+@@@@ lesson
+@@ id: switch
+@@ title: switch: una piccola ALU
+@@ section: Primi passi
+@@ kind: esercizio
+@@ docs: Switch|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Semantic/when_switch.html#switch
+@@ guide: §3 Combinational logic — when / switch / mux in detail
+@@theory
+Quando selezioni in base al valore di un segnale, `switch` è più leggibile di una catena di `when` e produce un `case` Verilog:
+
+```scala
+switch(io.op) {
+  is(0)    { io.r := io.a + io.b }
+  is(1, 2) { io.r := io.a - io.b }   // più valori nello stesso ramo
+  default  { io.r := 0 }
+}
+```
+
+Due controlli utili: se un `is` è irraggiungibile (valore duplicato) ottieni un errore *UNREACHABLE IS STATEMENT*; se tutti i valori possibili sono coperti, `default` non serve.
+
+Gli `is` accettano letterali, interi Scala e, come vedremo, valori di enumerazioni `SpinalEnum`. Spesso conviene dare un nome agli opcode con costanti Scala:
+
+```scala
+val ADD = 0
+is(ADD) { ... }
+```
+@@task
+Una ALU a 8 bit con `op` a 2 bit:
+
+| op | operazione |
+|---|---|
+| 0 | `a + b` |
+| 1 | `a - b` |
+| 2 | `a & b` |
+| 3 | `a \| b` |
+
+Aggiungi l'uscita `zero`, vera quando il risultato è 0. Le operazioni logiche su `UInt` funzionano direttamente.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class Alu() extends Component {
+  val io = new Bundle {
+    val op     = in  UInt(2 bits)
+    val a, b   = in  UInt(8 bits)
+    val result = out UInt(8 bits)
+    val zero   = out Bool()
+  }
+  val ADD = 0; val SUB = 1; val AND = 2; val OR = 3
+
+  // TODO: switch su io.op
+  io.result := 0
+  io.zero   := False
+}
+
+object Main extends App {
+  SpinalVerilog(Alu())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class Alu() extends Component {
+  val io = new Bundle {
+    val op     = in  UInt(2 bits)
+    val a, b   = in  UInt(8 bits)
+    val result = out UInt(8 bits)
+    val zero   = out Bool()
+  }
+  val ADD = 0; val SUB = 1; val AND = 2; val OR = 3
+
+  switch(io.op) {
+    is(ADD) { io.result := io.a + io.b }
+    is(SUB) { io.result := io.a - io.b }
+    is(AND) { io.result := io.a & io.b }
+    is(OR)  { io.result := io.a | io.b }
+  }
+  io.zero := io.result === 0
+}
+
+object Main extends App {
+  SpinalVerilog(Alu())
+}
+
+@@@@ lesson
+@@ id: latch
+@@ title: Latch: quando SpinalHDL dice no
+@@ section: Primi passi
+@@ kind: esercizio
+@@ docs: Latch detected|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Design%20errors/latch_detected.html
+@@ guide: §9 Common pitfalls and idioms
+@@theory
+Un segnale combinatorio assegnato **solo in alcuni rami** di un `when` dovrebbe "ricordare" il valore precedente negli altri casi. In Verilog questo produce in silenzio un *latch*, quasi sempre un bug. SpinalHDL invece si ferma con un errore **LATCH DETECTED** e ti indica il segnale e la riga.
+
+Questa è una delle ragioni per cui SpinalHDL piace: molti errori che in Verilog scopri in sintesi (o peggio, in hardware) qui emergono durante l'elaborazione. Altri controlli dello stesso tipo:
+
+- *COMBINATORIAL LOOP*: un segnale dipende da se stesso senza un registro in mezzo;
+- *NO DRIVER ON*: un'uscita o un segnale letto non è mai assegnato;
+- *ASSIGNMENT OVERLAP*: un'assegnazione è completamente coperta da una successiva e quindi inutile;
+- *WIDTH MISMATCH*: larghezze diverse senza conversione esplicita.
+
+Il rimedio al latch è dare un **valore di default** prima del `when` (la regola dell'ultima assegnazione farà il resto), oppure coprire tutti i rami con `otherwise`.
+@@task
+Esegui il codice di partenza e leggi l'errore nella console: indica `io_y` e la riga. Correggilo aggiungendo un default, in modo che `y` valga `0` quando `en` è falso.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class Gate() extends Component {
+  val io = new Bundle {
+    val en = in  Bool()
+    val x  = in  UInt(8 bits)
+    val y  = out UInt(8 bits)
+  }
+  when(io.en) {
+    io.y := io.x
+  }
+}
+
+object Main extends App {
+  SpinalVerilog(Gate())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class Gate() extends Component {
+  val io = new Bundle {
+    val en = in  Bool()
+    val x  = in  UInt(8 bits)
+    val y  = out UInt(8 bits)
+  }
+  io.y := 0
+  when(io.en) {
+    io.y := io.x
+  }
+}
+
+object Main extends App {
+  SpinalVerilog(Gate())
+}

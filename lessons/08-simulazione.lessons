@@ -1,0 +1,312 @@
+@@@@ lesson
+@@ id: sim-base
+@@ title: Simulare con SpinalSim
+@@ section: Simulazione
+@@ kind: esercizio
+@@ docs: Simulation — bootstraps|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Simulation/bootstraps.html
+@@ docs: Simulation — clock|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Simulation/clock.html
+@@ docs: Verilator install|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Simulation/install/Verilator.html
+@@ guide: §8 Generating RTL and simulating — Simulate with SpinalSim
+@@theory
+SpinalSim scrive il testbench **in Scala**, mentre il design gira in un simulatore vero (Verilator di default; anche Icarus, GHDL, VCS, XSim). Niente testbench Verilog: hai a disposizione tutto Scala per generare stimoli e modelli di riferimento.
+
+Lo scheletro:
+
+```scala
+SimConfig.withWave.compile(Dut()).doSim { dut =>
+  dut.clockDomain.forkStimulus(period = 10)   // genera clock e reset
+  dut.io.en #= true                           // scrivi un ingresso
+  dut.clockDomain.waitSampling(5)             // aspetta 5 fronti
+  val v = dut.io.value.toInt                  // leggi un'uscita
+  assert(v == 5)
+}
+```
+
+- `#=` assegna un valore dal testbench; `.toInt`, `.toBoolean`, `.toBigInt` leggono;
+- `waitSampling()`, `waitRisingEdge()`, `sleep(t)` fanno avanzare il tempo;
+- `fork { ... }` crea un thread di simulazione parallelo, `join` lo aspetta;
+- `withWave` salva le forme d'onda (`simWorkspace/<Dut>/test.vcd`, apribile con GTKWave o Surfer);
+- un `assert` fallito ferma la simulazione con l'istante e il messaggio.
+
+Il **runner locale** di questo tour esegue anche le simulazioni, se Verilator è installato. In questa pagina pubblicata vedi l'output reale della simulazione, ottenuto con Verilator 5.020.
+
+Un dettaglio che confonde all'inizio: subito dopo `waitSampling()` leggi i valori **campionati** dal fronte, cioè quelli di *prima* dell'aggiornamento dei registri. È la stessa vista che avrebbe un altro flip-flop del circuito. Quindi se il contatore valeva 3 e il fronte lo porta a 4, dopo `waitSampling()` leggi ancora 3; il 4 lo vedi al fronte successivo. Il modello di riferimento va scritto tenendone conto (la soluzione di questa lezione lo mostra).
+@@task
+Il contatore modulo-N della lezione *Registri* è già incluso. Scrivi un test che:
+
+1. abilita il conteggio e verifica per 25 cicli che `value` segua il modello `(ciclo % 10)`;
+2. verifica che `wrap` sia alto **esattamente** quando il modello vale 9;
+3. alza `clear` per un ciclo e verifica che il contatore torni a 0.
+
+Stampa una riga di riepilogo alla fine. Il codice di partenza fa già il punto 1 per un ciclo: estendilo.
+@@starter
+import spinal.core._
+import spinal.core.sim._
+import spinal.lib._
+
+case class ModCounter(n: Int) extends Component {
+  val io = new Bundle {
+    val en, clear = in  Bool()
+    val value     = out UInt(log2Up(n) bits)
+    val wrap      = out Bool()
+  }
+  val cnt = Reg(UInt(log2Up(n) bits)) init(0)
+  val last = cnt === n - 1
+  when(io.en) {
+    cnt := cnt + 1
+    when(last) { cnt := 0 }
+  }
+  when(io.clear) { cnt := 0 }
+  io.wrap  := io.en && last && !io.clear
+  io.value := cnt
+}
+
+object Main extends App {
+  SimConfig.compile(ModCounter(10)).doSim { dut =>
+    dut.clockDomain.forkStimulus(period = 10)
+    dut.io.en    #= false
+    dut.io.clear #= false
+    dut.clockDomain.waitSampling()
+
+    dut.io.en #= true
+    var model = 0   // valore che il contatore ha prima di ogni fronte
+    // TODO: ripeti per 25 cicli e controlla anche wrap
+    dut.clockDomain.waitSampling()
+    assert(dut.io.value.toInt == model, s"value=${dut.io.value.toInt} model=$model")
+    model = (model + 1) % 10
+
+    println("test parziale ok")
+  }
+}
+@@solution
+import spinal.core._
+import spinal.core.sim._
+import spinal.lib._
+
+case class ModCounter(n: Int) extends Component {
+  val io = new Bundle {
+    val en, clear = in  Bool()
+    val value     = out UInt(log2Up(n) bits)
+    val wrap      = out Bool()
+  }
+  val cnt = Reg(UInt(log2Up(n) bits)) init(0)
+  val last = cnt === n - 1
+  when(io.en) {
+    cnt := cnt + 1
+    when(last) { cnt := 0 }
+  }
+  when(io.clear) { cnt := 0 }
+  io.wrap  := io.en && last && !io.clear
+  io.value := cnt
+}
+
+object Main extends App {
+  SimConfig.compile(ModCounter(10)).doSim { dut =>
+    dut.clockDomain.forkStimulus(period = 10)
+    dut.io.en    #= false
+    dut.io.clear #= false
+    dut.clockDomain.waitSampling()
+
+    dut.io.en #= true
+    var model = 0   // valore che il contatore ha prima di ogni fronte
+    var wraps = 0
+    for (cycle <- 0 until 25) {
+      dut.clockDomain.waitSampling()
+      // dopo waitSampling leggiamo i valori campionati dal fronte
+      assert(dut.io.value.toInt == model, s"ciclo $cycle: value=${dut.io.value.toInt} model=$model")
+      assert(dut.io.wrap.toBoolean == (model == 9), s"ciclo $cycle: wrap errato")
+      if (model == 9) wraps += 1
+      model = (model + 1) % 10   // il fronte ha applicato l'incremento
+    }
+
+    dut.io.clear #= true
+    dut.clockDomain.waitSampling()
+    dut.io.clear #= false
+    dut.io.en    #= false
+    dut.clockDomain.waitSampling()
+    assert(dut.io.value.toInt == 0, "clear non ha azzerato il contatore")
+
+    println(s"ok: 25 cicli verificati, $wraps wrap, clear funzionante")
+  }
+}
+
+@@@@ lesson
+@@ id: sim-stream
+@@ title: Testare uno Stream: driver, monitor, scoreboard
+@@ section: Simulazione
+@@ kind: esercizio
+@@ docs: Stream — simulation support|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Libraries/stream.html#simulation-support
+@@ docs: Simulation — threads|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Simulation/threadFull.html
+@@ guide: §8 Generating RTL and simulating — Simulation reference
+@@theory
+Per le interfacce con handshake scrivere a mano `valid` e `ready` ciclo per ciclo è lungo e fragile. `spinal.lib.sim` offre tre mattoni:
+
+- `StreamDriver(stream, cd) { payload => ...; true }`: pilota il lato *ingresso*. A ogni trasferimento chiama la tua funzione, che riempie il payload e restituisce `true` se c'è un dato da inviare;
+- `StreamReadyRandomizer(stream, cd)`: sul lato *uscita* alza e abbassa `ready` a caso, per provocare stalli;
+- `StreamMonitor(stream, cd) { payload => ... }`: chiama la tua funzione a ogni `fire`.
+
+E un comparatore:
+
+- `ScoreboardInOrder[T]()`: `pushRef` per i valori attesi (dal modello), `pushDut` per quelli osservati; segnala subito il primo disallineamento, e `checkEmptiness()` alla fine verifica che non manchi nulla.
+
+Lo schema "driver casuale + modello Scala + monitor + scoreboard" è lo stesso della verifica UVM, in un decimo delle righe. Con stalli casuali su entrambi i lati scopri i bug di handshake (dati persi o duplicati) che un test diretto non trova.
+
+Il driver ha anche un ritardo casuale tra un dato e l'altro (`transactionDelay`), per variare la pressione in ingresso.
+@@task
+Il filtro della lezione *Pipeline, FIFO e filtri* è incluso. Completa il test:
+
+- il driver invia 200 valori casuali e, **per ognuno che è pari**, lo inserisce nello scoreboard come atteso (`pushRef`);
+- il monitor sull'uscita inserisce i valori osservati (`pushDut`);
+- `ready` in uscita è casuale;
+- alla fine aspetta che lo scoreboard abbia ricevuto tutto e chiama `checkEmptiness()`.
+@@starter
+import spinal.core._
+import spinal.core.sim._
+import spinal.lib._
+import spinal.lib.sim._
+
+case class EvenFilter() extends Component {
+  val io = new Bundle {
+    val input     = slave  Stream(UInt(8 bits))
+    val output    = master Stream(UInt(8 bits))
+    val occupancy = out UInt(4 bits)
+  }
+  val fifo = StreamFifo(UInt(8 bits), 8)
+  fifo.io.push << io.input.throwWhen(io.input.payload.lsb)
+  io.output    << fifo.io.pop.m2sPipe()
+  io.occupancy := fifo.io.occupancy
+}
+
+object Main extends App {
+  SimConfig.compile(EvenFilter()).doSim(seed = 42) { dut =>
+    val cd = dut.clockDomain
+    cd.forkStimulus(period = 10)
+
+    val scoreboard = ScoreboardInOrder[Int]()
+    var sent = 0
+    StreamDriver(dut.io.input, cd) { payload =>
+      if (sent < 200) {
+        val v = simRandom.nextInt(256)
+        payload #= v
+        // TODO: pushRef se pari
+        sent += 1
+        true
+      } else false
+    }
+    // TODO: StreamReadyRandomizer e StreamMonitor
+    dut.io.output.ready #= true
+
+    cd.waitSampling(3000)
+    println(s"inviati $sent valori")
+  }
+}
+@@solution
+import spinal.core._
+import spinal.core.sim._
+import spinal.lib._
+import spinal.lib.sim._
+
+case class EvenFilter() extends Component {
+  val io = new Bundle {
+    val input     = slave  Stream(UInt(8 bits))
+    val output    = master Stream(UInt(8 bits))
+    val occupancy = out UInt(4 bits)
+  }
+  val fifo = StreamFifo(UInt(8 bits), 8)
+  fifo.io.push << io.input.throwWhen(io.input.payload.lsb)
+  io.output    << fifo.io.pop.m2sPipe()
+  io.occupancy := fifo.io.occupancy
+}
+
+object Main extends App {
+  SimConfig.compile(EvenFilter()).doSim(seed = 42) { dut =>
+    val cd = dut.clockDomain
+    cd.forkStimulus(period = 10)
+
+    val scoreboard = ScoreboardInOrder[Int]()
+    var sent = 0
+    var expected = 0
+    StreamDriver(dut.io.input, cd) { payload =>
+      if (sent < 200) {
+        val v = simRandom.nextInt(256)
+        payload #= v
+        if (v % 2 == 0) { scoreboard.pushRef(v); expected += 1 }
+        sent += 1
+        true
+      } else false
+    }
+    StreamReadyRandomizer(dut.io.output, cd)
+    StreamMonitor(dut.io.output, cd) { payload =>
+      scoreboard.pushDut(payload.toInt)
+    }
+
+    cd.waitSamplingWhere(scoreboard.matches == expected && sent == 200)
+    scoreboard.checkEmptiness()
+    println(s"ok: inviati $sent valori, $expected pari ricevuti in ordine")
+  }
+}
+
+@@@@ lesson
+@@ id: prossimi-passi
+@@ title: Dove andare adesso
+@@ section: Simulazione
+@@ kind: esempio
+@@ docs: SpinalHDL documentation|https://spinalhdl.github.io/SpinalDoc-RTD/master/index.html
+@@ guide: SpinalHDL: A Practical Guide (tutto)
+@@theory
+Hai visto il nucleo del linguaggio: tipi, logica combinatoria e sequenziale, clock domain, strutture, gerarchia, interfacce, libreria, bus, plugin e simulazione. Il codice a destra mette insieme molti pezzi: un piccolo toplevel che riceve byte su uno `Stream`, li mette in FIFO e li trasmette su UART, con un LED di attività. È quasi un "echo" pronto per la scheda.
+
+Per proseguire, in ordine di utilità per il tuo progetto di SoC:
+
+1. **La guida pratica** che abbiamo scritto (*SpinalHDL: A Practical Guide*): le sezioni sulla *Pipeline API* (`spinal.lib.misc.pipeline`) e su *Plugins and Fiber* sono il ponte diretto verso il codice di VexiiRiscv.
+2. **Il codice di VexiiRiscv**: parti da `VexiiRiscv.scala` e dai plugin più piccoli (`IntAluPlugin`, `SrcPlugin`), con questo tour accanto.
+3. **Murax / Briey** (in VexRiscv): SoC completi con APB, UART, GPIO, da usare come modello per la parte periferiche.
+4. **Formal**: SpinalHDL genera proprietà per SymbiYosys (`FormalConfig`), utile per le FIFO e gli arbitri del tuo SoC.
+5. **Simulazione più seria**: `SimConfig.withFstWave`, test multipli sullo stesso modello compilato, co-simulazione con il codice C del firmware.
+
+E naturalmente: torna alle lezioni con il runner locale e prova a rompere le cose. Gli errori di SpinalHDL sono un ottimo insegnante.
+@@task
+Esegui l'esempio. Con il runner locale prova a cambiare la profondità della FIFO o il baud rate, oppure a sostituire la `UartTx` con quella che hai scritto nella lezione sulle macchine a stati.
+@@starter
+import spinal.core._
+import spinal.lib._
+import spinal.lib.fsm._
+
+case class UartTx(divider: Int) extends Component {
+  val io = new Bundle {
+    val input = slave Stream(Bits(8 bits))
+    val txd   = out Bool()
+  }
+  val tick    = CounterFreeRun(divider).willOverflow
+  val frame   = Reg(Bits(10 bits)) init(B"10'h3FF")
+  val pending = Reg(UInt(4 bits)) init(0)
+  io.input.ready := pending === 0
+  when(io.input.fire) {
+    frame   := True ## io.input.payload ## False   // stop, dati, start
+    pending := 10
+  } elsewhen (tick && pending =/= 0) {
+    frame   := True ## frame(9 downto 1)
+    pending := pending - 1
+  }
+  io.txd := frame(0)
+}
+
+case class EchoTop(clockHz: Int, baud: Int) extends Component {
+  val io = new Bundle {
+    val bytes = slave Stream(Bits(8 bits))
+    val txd   = out Bool()
+    val led   = out Bool()
+  }
+  val uart = UartTx(clockHz / baud)
+  uart.io.input << io.bytes.queue(16)
+  io.txd := uart.io.txd
+
+  val activity = Timeout(clockHz / 20)
+  when(io.bytes.fire) { activity.clear() }
+  io.led := !activity.state
+}
+
+object Main extends App {
+  SpinalConfig(targetDirectory = ".")
+    .generateVerilog(EchoTop(clockHz = 25000000, baud = 115200))
+}

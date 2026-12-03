@@ -1,0 +1,246 @@
+@@@@ lesson
+@@ id: stream
+@@ title: Flow e Stream
+@@ section: Interfacce
+@@ kind: esercizio
+@@ docs: Stream|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Libraries/stream.html
+@@ docs: Flow|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Libraries/flow.html
+@@ guide: §7 The standard library — Stream and Flow
+@@theory
+Due interfacce standard della libreria, usate ovunque (CPU, bus, DMA, NIC):
+
+- `Flow[T]`: `valid` + `payload`. Il produttore decide, il consumatore non può fermarlo.
+- `Stream[T]`: `valid` + `ready` + `payload`, lo stesso handshake di AXI-Stream.
+
+Le regole di uno `Stream`, che vale la pena imparare a memoria:
+
+1. un trasferimento avviene nel ciclo in cui `valid && ready` (in SpinalHDL: `stream.fire`);
+2. quando `valid` è alto e `ready` basso (`isStall`), il produttore deve **mantenere** `valid` e `payload` stabili;
+3. `valid` non deve dipendere combinatoriamente da `ready` (mentre `ready` può dipendere da `valid`).
+
+Direzioni con `master` e `slave`: `master Stream(...)` è un'uscita dati (valid e payload escono, ready entra), `slave Stream(...)` è il contrario.
+
+Collegamenti:
+
+- `out << in` collega due stream (`in` pilota `out`), `in >> out` è lo stesso al contrario;
+- `in.map(x => f(x))` crea un nuovo stream con il payload trasformato (logica combinatoria);
+- `in.translateWith(nuovoPayload)` fa lo stesso partendo da un segnale già calcolato.
+@@task
+Uno stadio che riceve numeri a 8 bit e produce il loro **quadrato** a 16 bit, rispettando l'handshake. Basta `map` e `<<`.
+
+Poi aggiungi un contatore `transfers` (16 bit) che si incrementa a ogni trasferimento **in uscita**, usando `fire`.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class Square() extends Component {
+  val io = new Bundle {
+    val input     = slave  Stream(UInt(8 bits))
+    val output    = master Stream(UInt(16 bits))
+    val transfers = out UInt(16 bits)
+  }
+  // TODO
+  io.output.valid   := False
+  io.output.payload := 0
+  io.input.ready    := False
+  io.transfers      := 0
+}
+
+object Main extends App {
+  SpinalVerilog(Square())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class Square() extends Component {
+  val io = new Bundle {
+    val input     = slave  Stream(UInt(8 bits))
+    val output    = master Stream(UInt(16 bits))
+    val transfers = out UInt(16 bits)
+  }
+  io.output << io.input.map(x => x * x)
+
+  val count = Reg(UInt(16 bits)) init(0)
+  when(io.output.fire) { count := count + 1 }
+  io.transfers := count
+}
+
+object Main extends App {
+  SpinalVerilog(Square())
+}
+
+@@@@ lesson
+@@ id: stream-pipeline
+@@ title: Pipeline, FIFO e filtri su Stream
+@@ section: Interfacce
+@@ kind: esercizio
+@@ docs: Stream — functions|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Libraries/stream.html#functions
+@@ docs: StreamFifo|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Libraries/stream.html#streamfifo
+@@ guide: §7 The standard library — Pipelining a Stream
+@@theory
+La forza di `Stream` è che le trasformazioni si **compongono**, ciascuna rispettando l'handshake:
+
+| Funzione | Effetto |
+|---|---|
+| `s.m2sPipe()` (o `s.stage()`) | registra `valid` e `payload`: taglia il percorso combinatorio in avanti |
+| `s.s2mPipe()` | registra `ready`: taglia il percorso all'indietro |
+| `s.halfPipe()` | registra tutto, ma dimezza il throughput |
+| `s.queue(n)` | inserisce una `StreamFifo` di profondità `n` |
+| `s.throwWhen(c)` | scarta i trasferimenti per cui `c` è vera |
+| `s.haltWhen(c)` | blocca il flusso finché `c` è vera |
+
+Una catena come `io.in.throwWhen(...).queue(8).m2sPipe()` produce in pochi caratteri un filtro, una FIFO e un registro di uscita, tutti corretti.
+
+Nota che `m2sPipe` + `s2mPipe` insieme danno un *skid buffer* completo: è il modo standard di spezzare il timing su un'interfaccia valid/ready senza perdere throughput. Nel tuo lavoro su NIC e acceleratori è esattamente il genere di blocco che altrimenti scriveresti (e sbaglieresti) a mano.
+
+Le funzioni guardano il payload *dello stream a cui sono applicate*: dentro `throwWhen` puoi usare `s.payload`.
+@@task
+Componi una pipeline su uno stream di `UInt(8 bits)`:
+
+1. scarta i valori **dispari** (`payload.lsb`);
+2. metti una FIFO da 8 elementi;
+3. aggiungi un registro di uscita con `m2sPipe`.
+
+Esponi anche `occupancy`, il numero di elementi nella FIFO. Per averlo devi istanziare `StreamFifo` esplicitamente invece di usare `queue`: `val fifo = StreamFifo(UInt(8 bits), 8)`, poi `fifo.io.push`, `fifo.io.pop`, `fifo.io.occupancy`.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class EvenFilter() extends Component {
+  val io = new Bundle {
+    val input     = slave  Stream(UInt(8 bits))
+    val output    = master Stream(UInt(8 bits))
+    val occupancy = out UInt(4 bits)
+  }
+  // TODO
+  io.output << io.input
+  io.occupancy := 0
+}
+
+object Main extends App {
+  SpinalVerilog(EvenFilter())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class EvenFilter() extends Component {
+  val io = new Bundle {
+    val input     = slave  Stream(UInt(8 bits))
+    val output    = master Stream(UInt(8 bits))
+    val occupancy = out UInt(4 bits)
+  }
+  val fifo = StreamFifo(UInt(8 bits), 8)
+  fifo.io.push << io.input.throwWhen(io.input.payload.lsb)
+  io.output    << fifo.io.pop.m2sPipe()
+  io.occupancy := fifo.io.occupancy
+}
+
+object Main extends App {
+  SpinalVerilog(EvenFilter())
+}
+
+@@@@ lesson
+@@ id: master-slave
+@@ title: Interfacce tue: IMasterSlave
+@@ section: Interfacce
+@@ kind: esercizio
+@@ docs: Bundle — master/slave|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Data%20types/bundle.html#master-slave
+@@ guide: §2 Core building blocks — Hierarchy and interfaces
+@@theory
+`Stream` non è magia: è un `Bundle` che implementa il trait `IMasterSlave`. Puoi definire le tue interfacce nello stesso modo, dichiarando nel metodo `asMaster()` la direzione dei segnali **dal punto di vista del master**:
+
+```scala
+case class SimpleBus(aw: Int, dw: Int) extends Bundle with IMasterSlave {
+  val cmd   = Stream(SimpleCmd(aw, dw))   // master → slave
+  val rsp   = Flow(Bits(dw bits))         // slave → master
+
+  override def asMaster(): Unit = {
+    master(cmd)
+    slave(rsp)
+  }
+}
+```
+
+Da qui in poi `master(SimpleBus(...))` e `slave(SimpleBus(...))` funzionano come per gli stream, e `a <> b` collega tutto rispettando le direzioni.
+
+Interfacce composte da `Stream` e `Flow` ereditano le loro regole e le loro funzioni (`fire`, `m2sPipe`…). È la stessa architettura dei bus di VexiiRiscv e della libreria (`Bmb`, `Axi4`, `Tilelink` sono tutti costruiti così).
+@@task
+Completa uno **slave di memoria** per il bus `SimpleBus`:
+
+- il comando ha `write`, `address`, `data`;
+- le scritture aggiornano una `Mem(Bits(32 bits), 256)`;
+- le letture rispondono **un ciclo dopo** su `rsp` (valid + dato), con `readSync`;
+- lo slave è sempre pronto (`cmd.ready := True`).
+
+Suggerimento: `rsp.valid := RegNext(cmd.fire && !cmd.write) init(False)` e `readSync(cmd.address, enable = cmd.fire && !cmd.write)`.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class SimpleCmd(aw: Int, dw: Int) extends Bundle {
+  val write   = Bool()
+  val address = UInt(aw bits)
+  val data    = Bits(dw bits)
+}
+
+case class SimpleBus(aw: Int, dw: Int) extends Bundle with IMasterSlave {
+  val cmd = Stream(SimpleCmd(aw, dw))
+  val rsp = Flow(Bits(dw bits))
+  override def asMaster(): Unit = {
+    master(cmd)
+    slave(rsp)
+  }
+}
+
+case class BusRam() extends Component {
+  val io = new Bundle {
+    val bus = slave(SimpleBus(8, 32))
+  }
+  val ram = Mem(Bits(32 bits), 256)
+  // TODO
+  io.bus.cmd.ready   := True
+  io.bus.rsp.valid   := False
+  io.bus.rsp.payload := 0
+}
+
+object Main extends App {
+  SpinalVerilog(BusRam())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class SimpleCmd(aw: Int, dw: Int) extends Bundle {
+  val write   = Bool()
+  val address = UInt(aw bits)
+  val data    = Bits(dw bits)
+}
+
+case class SimpleBus(aw: Int, dw: Int) extends Bundle with IMasterSlave {
+  val cmd = Stream(SimpleCmd(aw, dw))
+  val rsp = Flow(Bits(dw bits))
+  override def asMaster(): Unit = {
+    master(cmd)
+    slave(rsp)
+  }
+}
+
+case class BusRam() extends Component {
+  val io = new Bundle {
+    val bus = slave(SimpleBus(8, 32))
+  }
+  val ram = Mem(Bits(32 bits), 256)
+  val cmd = io.bus.cmd
+  cmd.ready := True
+
+  ram.write(cmd.address, cmd.data, enable = cmd.fire && cmd.write)
+  val isRead = cmd.fire && !cmd.write
+  io.bus.rsp.payload := ram.readSync(cmd.address, enable = isRead)
+  io.bus.rsp.valid   := RegNext(isRead) init(False)
+}
+
+object Main extends App {
+  SpinalVerilog(BusRam())
+}

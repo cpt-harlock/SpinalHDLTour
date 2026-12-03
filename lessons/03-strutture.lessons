@@ -1,0 +1,322 @@
+@@@@ lesson
+@@ id: bundle
+@@ title: Bundle: tipi composti
+@@ section: Strutture dati
+@@ kind: esercizio
+@@ docs: Bundle|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Data%20types/bundle.html
+@@ guide: §2 Core building blocks — Bundles
+@@theory
+Un `Bundle` è una struttura: un gruppo di segnali con un nome, che si dichiara, si assegna e si passa come un tipo unico. Lo hai già usato per `io`; definirne uno tuo è altrettanto semplice:
+
+```scala
+case class Rgb(rw: Int, gw: Int, bw: Int) extends Bundle {
+  val r = UInt(rw bits)
+  val g = UInt(gw bits)
+  val b = UInt(bw bits)
+}
+```
+
+Essendo una classe Scala, un bundle può avere **parametri** (le larghezze qui sopra) e **metodi** che generano hardware:
+
+```scala
+def isBlack: Bool = r === 0 && g === 0 && b === 0
+```
+
+Operazioni utili:
+
+- `a := b` assegna campo per campo (i nomi devono coincidere);
+- `x.asBits` concatena tutti i campi in un `Bits`; **il primo campo dichiarato finisce nei bit meno significativi**;
+- `x.assignFromBits(bits)` fa l'operazione inversa;
+- nel Verilog ogni campo diventa un segnale separato: `io_in_r`, `io_in_g`…
+
+Per l'I/O del tuo SoC con uscita video, un bundle pixel ben definito ti eviterà molti errori di ordine dei bit.
+@@task
+Converti un pixel RGB888 in RGB565 prendendo i bit più significativi di ogni canale (5, 6 e 5 bit). Poi produci `packed`, la parola a 16 bit nel formato standard RGB565: rosso nei bit 15..11, verde in 10..5, blu in 4..0.
+
+Usa `##` per `packed`, e confronta con quello che otterresti da `asBits` (ricorda l'ordine dei campi).
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class Rgb(rw: Int, gw: Int, bw: Int) extends Bundle {
+  val r = UInt(rw bits)
+  val g = UInt(gw bits)
+  val b = UInt(bw bits)
+}
+
+case class To565() extends Component {
+  val io = new Bundle {
+    val in888  = in  (Rgb(8, 8, 8))
+    val out565 = out (Rgb(5, 6, 5))
+    val packed = out Bits(16 bits)
+  }
+  // TODO
+  io.out565.r := 0
+  io.out565.g := 0
+  io.out565.b := 0
+  io.packed   := 0
+}
+
+object Main extends App {
+  SpinalVerilog(To565())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class Rgb(rw: Int, gw: Int, bw: Int) extends Bundle {
+  val r = UInt(rw bits)
+  val g = UInt(gw bits)
+  val b = UInt(bw bits)
+}
+
+case class To565() extends Component {
+  val io = new Bundle {
+    val in888  = in  (Rgb(8, 8, 8))
+    val out565 = out (Rgb(5, 6, 5))
+    val packed = out Bits(16 bits)
+  }
+  io.out565.r := io.in888.r(7 downto 3)
+  io.out565.g := io.in888.g(7 downto 2)
+  io.out565.b := io.in888.b(7 downto 3)
+
+  // asBits metterebbe r nei bit bassi: costruiamo l'ordine a mano
+  io.packed := io.out565.r ## io.out565.g ## io.out565.b
+}
+
+object Main extends App {
+  SpinalVerilog(To565())
+}
+
+@@@@ lesson
+@@ id: vec
+@@ title: Vec e riduzioni
+@@ section: Strutture dati
+@@ kind: esercizio
+@@ docs: Vec|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Data%20types/Vec.html
+@@ guide: §2 Core building blocks — Vec
+@@theory
+`Vec(tipo, n)` è un array hardware di `n` elementi dello stesso tipo:
+
+```scala
+val regs = Vec(Reg(UInt(8 bits)) init(0), 4)  // 4 registri
+val ins  = in Vec(UInt(8 bits), 4)              // 4 porte
+```
+
+Due modi di indicizzare, molto diversi in hardware:
+
+- `v(2)` con un **intero Scala**: è solo un collegamento al terzo elemento, costo zero;
+- `v(io.sel)` con un **segnale**: genera un multiplexer (in lettura) o un decoder (in scrittura).
+
+Un `Vec` è anche una collezione Scala, quindi puoi usare `map`, `zip`, `foreach`, `reduce`. Per le riduzioni c'è una versione pensata per l'hardware:
+
+```scala
+val somma = v.reduceBalancedTree(_ + _)
+```
+
+`reduce` costruirebbe una catena lineare di `n - 1` operatori (percorso critico lungo), `reduceBalancedTree` un **albero** di profondità `log2(n)`. È la stessa idea delle riduzioni parallele su GPU, applicata al timing.
+@@task
+Dati 8 valori a 8 bit:
+
+- `maximum` è il massimo, calcolato con `reduceBalancedTree` e un `Mux`;
+- `selected` è il valore all'indice dinamico `sel`;
+- `anyZero` è vero se almeno un valore è zero (suggerimento: `map(_ === 0)` poi `orR` su un `Vec[Bool]` o `reduce(_ || _)`).
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class VecOps() extends Component {
+  val io = new Bundle {
+    val values   = in  Vec(UInt(8 bits), 8)
+    val sel      = in  UInt(3 bits)
+    val maximum  = out UInt(8 bits)
+    val selected = out UInt(8 bits)
+    val anyZero  = out Bool()
+  }
+  // TODO
+  io.maximum  := io.values(0)
+  io.selected := io.values(0)
+  io.anyZero  := False
+}
+
+object Main extends App {
+  SpinalVerilog(VecOps())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class VecOps() extends Component {
+  val io = new Bundle {
+    val values   = in  Vec(UInt(8 bits), 8)
+    val sel      = in  UInt(3 bits)
+    val maximum  = out UInt(8 bits)
+    val selected = out UInt(8 bits)
+    val anyZero  = out Bool()
+  }
+  io.maximum  := io.values.reduceBalancedTree((a, b) => Mux(a > b, a, b))
+  io.selected := io.values(io.sel)
+  io.anyZero  := io.values.map(_ === 0).reduce(_ || _)
+}
+
+object Main extends App {
+  SpinalVerilog(VecOps())
+}
+
+@@@@ lesson
+@@ id: mem
+@@ title: Memorie e ROM generate da Scala
+@@ section: Strutture dati
+@@ kind: esercizio
+@@ docs: RAM/ROM|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Sequential%20logic/memory.html
+@@ guide: §6 Memories (RAM/ROM)
+@@theory
+`Mem(tipo, profondità)` dichiara una memoria. Le porte si creano chiamando metodi:
+
+| Metodo | Porta |
+|---|---|
+| `mem.readAsync(addr)` | lettura combinatoria (LUT RAM) |
+| `mem.readSync(addr, enable)` | lettura registrata, un ciclo di latenza (Block RAM) |
+| `mem.write(addr, data, enable)` | scrittura sincrona |
+| `mem.readWriteSync(...)` | porta singola lettura/scrittura |
+
+Per avere una BRAM inferita dal tool di sintesi serve quasi sempre la **lettura sincrona**: la latenza di un ciclo è il prezzo da pagare.
+
+Il contenuto iniziale si passa con `initialContent` (o `mem.init(...)`) ed è una normale collezione Scala: puoi **calcolarlo durante l'elaborazione** con tutta la matematica che vuoi. Tabelle di seno, coefficienti di filtri, microcodice, un piccolo bootloader letto da file: è uno dei punti in cui l'approccio "Scala come generatore" ripaga di più.
+
+Di default SpinalHDL scrive il contenuto in un file `.bin` letto da `$readmemb`. Con `SpinalConfig(inlineRom = true)` le ROM vengono invece scritte direttamente nel Verilog: comodo per questo tour.
+@@task
+Costruisci una **ROM di seno** da 64 campioni a 8 bit con segno, che copre un periodo intero: il campione `i` vale `round(127 * sin(2π·i/64))`. Calcola la tabella in Scala con `Seq.tabulate`, crea la `Mem` con `initialContent` e leggila con `readSync`.
+
+Genera con `SpinalConfig(inlineRom = true)` per vedere i valori nel Verilog.
+
+Attenzione a una trappola reale: `import spinal.lib._` porta con sé un package `spinal.lib.math`, che **nasconde** `scala.math`. Scrivi quindi `scala.math.sin`, `scala.math.Pi`, `scala.math.round`, altrimenti il compilatore Scala si lamenta che `sin` non esiste.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class SineRom() extends Component {
+  val io = new Bundle {
+    val phase  = in  UInt(6 bits)
+    val sample = out SInt(8 bits)
+  }
+  // TODO: tabella calcolata in Scala
+  val table: Seq[SInt] = Seq.fill(64)(S(0, 8 bits))
+
+  val rom = Mem(SInt(8 bits), initialContent = table)
+  io.sample := rom.readSync(io.phase)
+}
+
+object Main extends App {
+  SpinalConfig(inlineRom = true).generateVerilog(SineRom())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class SineRom() extends Component {
+  val io = new Bundle {
+    val phase  = in  UInt(6 bits)
+    val sample = out SInt(8 bits)
+  }
+  val table: Seq[SInt] = Seq.tabulate(64) { i =>
+    val v = scala.math.round(127 * scala.math.sin(2 * scala.math.Pi * i / 64)).toInt
+    S(v, 8 bits)
+  }
+
+  val rom = Mem(SInt(8 bits), initialContent = table)
+  io.sample := rom.readSync(io.phase)
+}
+
+object Main extends App {
+  SpinalConfig(inlineRom = true).generateVerilog(SineRom())
+}
+
+@@@@ lesson
+@@ id: enum
+@@ title: Enumerazioni
+@@ section: Strutture dati
+@@ kind: esercizio
+@@ docs: Enum|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Data%20types/enum.html
+@@ guide: §2 Core building blocks — Enumerations
+@@theory
+`SpinalEnum` definisce un tipo con valori simbolici:
+
+```scala
+object Light extends SpinalEnum {
+  val RED, GREEN, YELLOW = newElement()
+}
+val state = Reg(Light()) init(Light.RED)
+```
+
+Si confronta con `===`, si usa in `switch/is`, e nel Verilog ottieni `localparam` con i nomi, oltre a una stringa di debug visibile nelle forme d'onda.
+
+La **codifica** si sceglie alla dichiarazione: `SpinalEnum(binarySequential)` (default), `binaryOneHot`, `graySequential`, o una codifica a mano con `defaultEncoding = SpinalEnumEncoding("custom")(RED -> 1, ...)`. Il one-hot spesso è più veloce su FPGA; il binario usa meno flip-flop.
+
+Le enumerazioni sono la base delle macchine a stati scritte a mano. Più avanti vedremo la libreria `StateMachine`, che le genera per te.
+@@task
+Un **semaforo**: rosso per 6 cicli, verde per 5, giallo per 2, poi di nuovo rosso. Usa un registro di stato `Light`, un contatore `timer` e uno `switch`. Le uscite `red`, `green`, `yellow` sono vere nello stato corrispondente.
+
+Prova poi a cambiare la codifica in `binaryOneHot` e osserva il Verilog.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+object Light extends SpinalEnum {
+  val RED, GREEN, YELLOW = newElement()
+}
+
+case class TrafficLight() extends Component {
+  val io = new Bundle {
+    val red, green, yellow = out Bool()
+  }
+  val state = Reg(Light()) init(Light.RED)
+  val timer = Reg(UInt(3 bits)) init(0)
+
+  // TODO: switch(state) { is(Light.RED) { ... } ... }
+
+  io.red    := state === Light.RED
+  io.green  := state === Light.GREEN
+  io.yellow := state === Light.YELLOW
+}
+
+object Main extends App {
+  SpinalVerilog(TrafficLight())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+object Light extends SpinalEnum {
+  val RED, GREEN, YELLOW = newElement()
+}
+
+case class TrafficLight() extends Component {
+  val io = new Bundle {
+    val red, green, yellow = out Bool()
+  }
+  val state = Reg(Light()) init(Light.RED)
+  val timer = Reg(UInt(3 bits)) init(0)
+
+  def advance(cycles: Int, next: Light.E): Unit = {
+    timer := timer + 1
+    when(timer === cycles - 1) {
+      timer := 0
+      state := next
+    }
+  }
+
+  switch(state) {
+    is(Light.RED)    { advance(6, Light.GREEN) }
+    is(Light.GREEN)  { advance(5, Light.YELLOW) }
+    is(Light.YELLOW) { advance(2, Light.RED) }
+  }
+
+  io.red    := state === Light.RED
+  io.green  := state === Light.GREEN
+  io.yellow := state === Light.YELLOW
+}
+
+object Main extends App {
+  SpinalVerilog(TrafficLight())
+}

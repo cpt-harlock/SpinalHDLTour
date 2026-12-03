@@ -1,0 +1,330 @@
+@@@@ lesson
+@@ id: registri
+@@ title: Registri
+@@ section: Logica sequenziale
+@@ kind: esercizio
+@@ docs: Registers|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Sequential%20logic/registers.html
+@@ guide: §4 Sequential logic: registers
+@@theory
+In SpinalHDL non scrivi blocchi `always @(posedge clk)`: dichiari **registri** e li assegni con `:=` come qualunque altro segnale. Il clock e il reset arrivano dal *clock domain* corrente (per ora quello di default: porte `clk` e `reset`).
+
+I costruttori principali:
+
+| Codice | Significato |
+|---|---|
+| `Reg(UInt(8 bits))` | registro senza reset |
+| `Reg(UInt(8 bits)) init(0)` | registro con valore di reset |
+| `RegInit(U(0, 8 bits))` | come sopra, forma compatta |
+| `RegNext(x)` | `x` ritardato di un ciclo |
+| `RegNextWhen(x, cond)` | campiona `x` solo quando `cond` è vera |
+
+**Attenzione: il valore di reset si dà solo con `init` o con `RegInit`.** `Reg(U(0, 8 bits))` *non* è un registro con reset a 0: lo `0` serve solo a copiare il tipo e la larghezza, e nel Verilog l'`always` risulta **senza** ramo di reset. Confronta:
+
+```scala
+val a = Reg(UInt(8 bits)) init(0)   // con reset
+val b = RegInit(U(0, 8 bits))       // con reset (stessa cosa di a)
+val c = Reg(U(0, 8 bits))           // SENZA reset, nonostante lo 0
+```
+
+Un'altra eccezione: in un clock domain con `resetKind = BOOT` non esiste il segnale di reset, quindi anche `init` produce solo un `initial` nel Verilog (valore all'accensione dell'FPGA), non un `if(reset)`.
+
+Leggere un registro dà il suo valore **attuale** (l'uscita del flip-flop); assegnarlo definisce il valore **al prossimo fronte**. Se in un ciclo non lo assegni, mantiene il valore: per i registri è il comportamento atteso, non un latch.
+
+Per questo `when(io.en) { cnt := cnt + 1 }` è già un contatore con enable completo: nel Verilog vedrai un `always @(posedge clk or posedge reset)` con il ramo di reset e il ramo di aggiornamento.
+
+Scala ti aiuta anche qui: `log2Up(n)` calcola il numero di bit necessari a contare fino a `n - 1`, e può essere usato come larghezza.
+@@task
+Un contatore **modulo N**, con `N` parametro Scala del componente:
+
+- conta da 0 a `N - 1` e poi torna a 0, ma solo quando `en` è alto;
+- `clear` lo azzera con priorità su `en`;
+- `wrap` è alto nel ciclo in cui il contatore vale `N - 1` ed è abilitato (il ciclo in cui ricomincia).
+
+La larghezza deve essere `log2Up(N)` bit. Pensa a quale `when` mettere per ultimo per dare la priorità a `clear`.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class ModCounter(n: Int) extends Component {
+  val io = new Bundle {
+    val en, clear = in  Bool()
+    val value     = out UInt(log2Up(n) bits)
+    val wrap      = out Bool()
+  }
+  val cnt = Reg(UInt(log2Up(n) bits)) init(0)
+
+  // TODO: aggiorna cnt
+  io.wrap  := False
+  io.value := cnt
+}
+
+object Main extends App {
+  SpinalVerilog(ModCounter(10))
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class ModCounter(n: Int) extends Component {
+  val io = new Bundle {
+    val en, clear = in  Bool()
+    val value     = out UInt(log2Up(n) bits)
+    val wrap      = out Bool()
+  }
+  val cnt = Reg(UInt(log2Up(n) bits)) init(0)
+  val last = cnt === n - 1
+
+  when(io.en) {
+    cnt := cnt + 1
+    when(last) { cnt := 0 }
+  }
+  when(io.clear) { cnt := 0 }   // ultima assegnazione: ha la priorità
+
+  io.wrap  := io.en && last && !io.clear
+  io.value := cnt
+}
+
+object Main extends App {
+  SpinalVerilog(ModCounter(10))
+}
+
+@@@@ lesson
+@@ id: clock-domain
+@@ title: Clock domain
+@@ section: Logica sequenziale
+@@ kind: esercizio
+@@ docs: Clock domains|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Structuring/clock_domain.html
+@@ guide: §5 Clock domains
+@@theory
+Un `ClockDomain` raggruppa clock, reset (opzionale), clock enable (opzionale) e una **configurazione**:
+
+```scala
+val cfg = ClockDomainConfig(
+  clockEdge        = RISING,
+  resetKind        = SYNC,      // ASYNC (default), SYNC, BOOT
+  resetActiveLevel = LOW        // HIGH (default) o LOW
+)
+val cd = ClockDomain(io.clk2, io.rst2n, config = cfg)
+```
+
+I registri dichiarati dentro una `ClockingArea` usano quel dominio:
+
+```scala
+val area = new ClockingArea(cd) {
+  val r = Reg(UInt(8 bits)) init(0)
+  r := r + 1
+}
+```
+
+Fuori dalle aree vale il dominio di default del componente. Quello del toplevel si configura con `SpinalConfig(defaultConfigForClockDomains = ...)`: ad esempio molti progetti FPGA usano reset sincrono attivo alto, ASIC spesso asincrono attivo basso.
+
+Nota il prefisso dei nomi: il registro `r` dentro `val area` diventa `area_r` nel Verilog. Le `Area` sono anche il modo principale per dare struttura (e nomi leggibili) a un componente grande.
+
+**BOOT** reset è speciale: non genera un segnale di reset, ma un valore iniziale in fase di configurazione dell'FPGA (`initial` / `reg x = val`). Utile quando non hai un reset esterno.
+@@task
+Il componente ha già un contatore nel dominio di default. Aggiungi un **secondo contatore** a 8 bit, pilotato da `clk2` con reset `rst2n` **sincrono e attivo basso**, ed esponilo su `count2`.
+
+Nel Verilog dovresti vedere due blocchi `always`: uno `@(posedge clk or posedge reset)` e uno `@(posedge io_clk2)` con il test del reset dentro.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class TwoClocks() extends Component {
+  val io = new Bundle {
+    val clk2   = in  Bool()
+    val rst2n  = in  Bool()
+    val count1 = out UInt(8 bits)
+    val count2 = out UInt(8 bits)
+  }
+  val c1 = Reg(UInt(8 bits)) init(0)
+  c1 := c1 + 1
+  io.count1 := c1
+
+  // TODO: ClockDomainConfig + ClockDomain + ClockingArea
+  io.count2 := 0
+}
+
+object Main extends App {
+  SpinalVerilog(TwoClocks())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class TwoClocks() extends Component {
+  val io = new Bundle {
+    val clk2   = in  Bool()
+    val rst2n  = in  Bool()
+    val count1 = out UInt(8 bits)
+    val count2 = out UInt(8 bits)
+  }
+  val c1 = Reg(UInt(8 bits)) init(0)
+  c1 := c1 + 1
+  io.count1 := c1
+
+  val cd2 = ClockDomain(
+    clock  = io.clk2,
+    reset  = io.rst2n,
+    config = ClockDomainConfig(resetKind = SYNC, resetActiveLevel = LOW)
+  )
+  val slow = new ClockingArea(cd2) {
+    val c2 = Reg(UInt(8 bits)) init(0)
+    c2 := c2 + 1
+  }
+  io.count2 := slow.c2
+}
+
+object Main extends App {
+  SpinalVerilog(TwoClocks())
+}
+
+@@@@ lesson
+@@ id: fronti
+@@ title: Fronti e ritardi
+@@ section: Logica sequenziale
+@@ kind: esercizio
+@@ docs: Bool — edge detection|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Data%20types/bool.html#edge-detection
+@@ docs: Utils|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Libraries/utils.html
+@@ guide: §4 Sequential logic — Delays and history
+@@theory
+Molte funzioni di libreria creano registri al posto tuo. Su un `Bool`:
+
+- `x.rise()` è vero per un ciclo quando `x` passa da 0 a 1 (`x && !RegNext(x)`);
+- `x.fall()` è il fronte di discesa, `x.edge()` entrambi;
+- `x.rise(False)` fissa anche il valore di reset del registro interno, evitando un falso fronte all'uscita dal reset.
+
+Per ritardi generici:
+
+- `Delay(x, 3)` ritarda di 3 cicli;
+- `History(x, 4)` restituisce un `Vec` con gli ultimi 4 valori;
+- `BufferCC(x)` sincronizza un segnale che arriva da un altro dominio (lo vediamo nella prossima lezione).
+
+Un ingresso che arriva da un pulsante va **sempre** sincronizzato prima di usarlo, anche se è "lento": è asincrono rispetto al clock, e senza un sincronizzatore il primo flip-flop che lo campiona può andare in metastabilità.
+@@task
+Conta quante volte viene premuto un pulsante:
+
+1. sincronizza `button` con `BufferCC`;
+2. rileva il fronte di salita del segnale sincronizzato (con valore iniziale `False`);
+3. incrementa `presses` (8 bit, reset a 0) a ogni fronte;
+4. esponi anche `pulse`, il segnale di fronte, utile per il debug.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class PressCounter() extends Component {
+  val io = new Bundle {
+    val button  = in  Bool()
+    val pulse   = out Bool()
+    val presses = out UInt(8 bits)
+  }
+  // TODO
+  io.pulse   := False
+  io.presses := 0
+}
+
+object Main extends App {
+  SpinalVerilog(PressCounter())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class PressCounter() extends Component {
+  val io = new Bundle {
+    val button  = in  Bool()
+    val pulse   = out Bool()
+    val presses = out UInt(8 bits)
+  }
+  val synced = BufferCC(io.button, init = False)
+  val pulse  = synced.rise(False)
+  val count  = Reg(UInt(8 bits)) init(0)
+  when(pulse) { count := count + 1 }
+
+  io.pulse   := pulse
+  io.presses := count
+}
+
+object Main extends App {
+  SpinalVerilog(PressCounter())
+}
+
+@@@@ lesson
+@@ id: cdc
+@@ title: Attraversare i clock domain
+@@ section: Logica sequenziale
+@@ kind: esercizio
+@@ docs: Clock crossing violation|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Design%20errors/clock_crossing_violation.html
+@@ docs: StreamFifoCC|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Libraries/stream.html#streamfifocc
+@@ guide: §5 Clock domains — Crossing domains
+@@theory
+Se un registro del dominio B legge direttamente un registro del dominio A, SpinalHDL si ferma con **CLOCK CROSSING VIOLATION**: è uno dei controlli più preziosi del linguaggio, perché un attraversamento non sincronizzato è un bug che in simulazione non vedi quasi mai.
+
+Gli strumenti per attraversare in modo corretto:
+
+| Cosa devi passare | Strumento |
+|---|---|
+| un bit lento o un livello | `BufferCC(x)` (2 flip-flop, marcati come attraversamento) |
+| un impulso | toggle nel dominio A, `BufferCC` + rilevamento di fronte nel dominio B |
+| un valore multi-bit raro | handshake, oppure `PulseCCByToggle` / `StreamCCByToggle` |
+| un flusso di dati | `StreamFifoCC` (FIFO asincrona con puntatori in Gray) |
+
+Mai sincronizzare un bus multi-bit con un `BufferCC` per bit: i bit possono arrivare in cicli diversi e il valore letto può essere uno mai esistito.
+
+Se sai che due domini sono in realtà sincroni (stesso clock, fase nota) puoi dirlo con `cdA.setSynchronousWith(cdB)`, e il controllo non scatta.
+@@task
+Il dominio `fast` genera un impulso `tick` ogni 4 cicli; il dominio `slow` vuole contarli. Il codice di partenza legge `tick` direttamente: esegui e leggi l'errore.
+
+Correggi con un **sincronizzatore di impulsi**: nel dominio `fast` fai commutare un registro `toggle` a ogni `tick`; nel dominio `slow` sincronizzalo con `BufferCC` e conta quando il valore sincronizzato **cambia** (`edge`). Funziona se gli impulsi sono più radi di qualche ciclo del dominio lento.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class PulseSync() extends Component {
+  val io = new Bundle {
+    val slowClk = in  Bool()
+    val count   = out UInt(8 bits)
+  }
+  val fast = new Area {
+    val div  = Reg(UInt(2 bits)) init(0)
+    div := div + 1
+    val tick = Reg(Bool()) init(False)
+    tick := div === 3
+  }
+  val slow = new ClockingArea(ClockDomain(io.slowClk, ClockDomain.current.readResetWire)) {
+    val count = Reg(UInt(8 bits)) init(0)
+    when(fast.tick) { count := count + 1 }   // attraversamento non sincronizzato!
+  }
+  io.count := slow.count
+}
+
+object Main extends App {
+  SpinalVerilog(PulseSync())
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class PulseSync() extends Component {
+  val io = new Bundle {
+    val slowClk = in  Bool()
+    val count   = out UInt(8 bits)
+  }
+  val fast = new Area {
+    val div  = Reg(UInt(2 bits)) init(0)
+    div := div + 1
+    val tick = Reg(Bool()) init(False)
+    tick := div === 3
+    val toggle = Reg(Bool()) init(False)
+    when(tick) { toggle := !toggle }
+  }
+  val slow = new ClockingArea(ClockDomain(io.slowClk, ClockDomain.current.readResetWire)) {
+    val synced = BufferCC(fast.toggle, init = False)
+    val count  = Reg(UInt(8 bits)) init(0)
+    when(synced.edge(False)) { count := count + 1 }
+  }
+  io.count := slow.count
+}
+
+object Main extends App {
+  SpinalVerilog(PulseSync())
+}
