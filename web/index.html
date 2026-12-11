@@ -58,6 +58,14 @@ h1{font-size:34px;line-height:1.1;margin:6px 0 18px;text-wrap:balance;font-weigh
 .prose details{border:1px solid var(--line);border-radius:8px;margin:12px 0;padding:0 14px;background:var(--soft)}
 .prose details[open]{padding-bottom:6px}
 .prose summary{cursor:pointer;font-weight:600;padding:10px 0;list-style:revert}
+.prose details{overflow-x:auto}
+.prose svg.sch{display:block;width:100%;min-width:520px;max-width:640px;height:auto;margin:10px 0 4px}
+.sch .w{stroke:currentColor;fill:none;stroke-width:1.6}
+.sch .d{stroke:currentColor;fill:none;stroke-width:1.2;stroke-dasharray:4 3;opacity:.7}
+.sch .ff{fill:rgba(217,130,43,.2);stroke:#d9822b;stroke-width:2}
+.sch .g{fill:none;stroke:currentColor;stroke-width:1.6}
+.sch text{font:12px system-ui,sans-serif;fill:currentColor}
+.sch .b{font-weight:700;font-size:14px}.sch .n{opacity:.75}
 .prose details pre{background:var(--bg,#fff)}
 
 .task{margin-top:26px;border:1px solid var(--line);border-left:4px solid var(--copper);background:var(--card);border-radius:8px;padding:4px 18px 8px}
