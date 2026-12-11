@@ -99,12 +99,14 @@ Nota che `s2mPipe` da solo è già uno *skid buffer*, e `s2mPipe().m2sPipe()` ta
 
 Uno `Stream` ha due direzioni di segnali: **in avanti** `valid` e `payload` (master → slave), **all'indietro** `ready` (slave → master). Senza registri attraversano lo stadio in modo combinatorio, e in una catena di stadi i percorsi si sommano limitando la frequenza di clock. "Registrare" un segnale significa farlo uscire da un flip-flop: costa un ciclo su quel segnale, ma il percorso combinatorio si interrompe lì.
 
-Le tabelle seguenti vengono da una simulazione reale (SpinalHDL 1.15.0 + Verilator). Il produttore ha sempre dati pronti (A, B, C…); il consumatore a valle ha `ready=0` ai cicli 2, 3 e 4. Le colonne "su" sono l'ingresso dello stadio, "giù" l'uscita.
+Le tabelle seguenti vengono da una simulazione reale (SpinalHDL 1.15.0 + Verilator). Il produttore a monte ha sempre dati pronti (A, B, C…); il consumatore a valle ha `ready=0` ai cicli 2, 3 e 4.
+
+Come leggerle: **ingresso (slave)** è la porta da cui lo stadio *riceve* dal produttore (`ready` lo guida lo stadio, `valid`/`dato` il produttore); **uscita (master)** è la porta da cui lo stadio *emette* verso il consumatore (`valid`/`dato` li guida lo stadio, `ready` il consumatore). `rdy` e `vld` valgono 1 o 0. Il `valid` d'ingresso è omesso perché il produttore ha sempre un dato pronto (vale sempre 1). Una parola è **entrata** quando `rdy=1` in ingresso; è **uscita** quando `vld=1` e `rdy=1` in uscita; `-` in uscita significa nessun dato valido.
 
 **`m2sPipe()`: registra `valid` e `payload`.** Latenza 1, throughput pieno. Il `ready` resta combinatorio, ma se il registro è vuoto (bolla) lo stadio dichiara `ready` comunque.
 
 ```
- t | su: rdy dato | giù: vld rdy dato
+ t | ingresso (slave): rdy dato | uscita (master): vld rdy dato
  0 |  1   A  |  0   1   -
  1 |  1   B  |  1   1   A
  2 |  0   C  |  1   0   B
@@ -122,7 +124,7 @@ Le tabelle seguenti vengono da una simulazione reale (SpinalHDL 1.15.0 + Verilat
 **`s2mPipe()`: registra `ready`.** Latenza 0 (`valid`/`payload` passano attraverso un mux), throughput pieno. Al ciclo 2 valle si ferma ma monte vede ancora `ready=1` (è registrato, quindi in ritardo di un ciclo) e consegna C: la parola finisce nel registro di appoggio e `ready` scende solo al ciclo 3. Nessuna parola viene persa.
 
 ```
- t | su: rdy dato | giù: vld rdy dato
+ t | ingresso (slave): rdy dato | uscita (master): vld rdy dato
  0 |  1   A  |  1   1   A
  1 |  1   B  |  1   1   B
  2 |  1   C  |  1   0   C
@@ -140,7 +142,7 @@ Le tabelle seguenti vengono da una simulazione reale (SpinalHDL 1.15.0 + Verilat
 **`halfPipe()`: registra tutto, ma ha un solo slot.** Accetta una nuova parola solo quando la precedente è uscita (`ready = !rValid`), quindi al massimo una parola ogni 2 cicli: nella finestra di 12 cicli ne escono 5, contro le 8-9 degli altri.
 
 ```
- t | su: rdy dato | giù: vld rdy dato
+ t | ingresso (slave): rdy dato | uscita (master): vld rdy dato
  0 |  1   A  |  0   1   -
  1 |  0   B  |  1   1   A
  2 |  1   B  |  0   0   -
@@ -158,7 +160,7 @@ Le tabelle seguenti vengono da una simulazione reale (SpinalHDL 1.15.0 + Verilat
 **`s2mPipe().m2sPipe()`: taglia entrambi i percorsi con throughput pieno** (8 parole su 12 cicli, come `m2sPipe` da solo), al prezzo di circa il doppio dei registri.
 
 ```
- t | su: rdy dato | giù: vld rdy dato
+ t | ingresso (slave): rdy dato | uscita (master): vld rdy dato
  0 |  1   A  |  0   1   -
  1 |  1   B  |  1   1   A
  2 |  1   C  |  1   0   B
