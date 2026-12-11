@@ -190,7 +190,9 @@ Costruisci una **ROM di seno** da 64 campioni a 8 bit con segno, che copre un pe
 
 Genera con `SpinalConfig(inlineRom = true)` per vedere i valori nel Verilog.
 
-Attenzione a una trappola reale: `import spinal.lib._` porta con sé un package `spinal.lib.math`, che **nasconde** `scala.math`. Scrivi quindi `scala.math.sin`, `scala.math.Pi`, `scala.math.round`, altrimenti il compilatore Scala si lamenta che `sin` non esiste.
+Attenzione a una trappola reale: `import spinal.lib._` porta con sé un package `spinal.lib.math`, che **nasconde** `scala.math`. Scrivi quindi `scala.math.sin`, `scala.math.Pi`, `scala.math.round`, altrimenti il compilatore Scala si lamenta che `sin` non esiste. Sintomo tipico: `object math is not a member of package spinal` (se scrivi `spinal.math`) oppure `not found: value sin`.
+
+Seconda trappola: una `Seq` di Scala è **immutabile**. Non puoi riempirla con `table(i) = ...` (errore `value update is not a member of Seq[...]`). Costruiscila direttamente con `Seq.tabulate(n)(i => ...)`, oppure, se ti serve proprio scrivere elemento per elemento, usa un `Array` o un `ArrayBuffer` e convertilo in `Seq` alla fine. Ricorda che è codice Scala eseguito in elaborazione: non genera hardware e non c'entra con `Mem`.
 @@starter
 import spinal.core._
 import spinal.lib._
