@@ -118,7 +118,7 @@ def main():
             if k == "solution" or L["solution"] == L["starter"]:
                 if not r["ok"]:
                     print(r["console"][-2500:])
-    md = markdown.Markdown(extensions=["fenced_code", "tables"])
+    md = markdown.Markdown(extensions=["fenced_code", "tables", "md_in_html"])
     data = []
     for L in lessons:
         if only and L["id"] not in only: continue
