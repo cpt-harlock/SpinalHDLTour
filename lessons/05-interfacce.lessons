@@ -101,7 +101,7 @@ Uno `Stream` ha due direzioni di segnali: **in avanti** `valid` e `payload` (mas
 
 Le tabelle seguenti vengono da una simulazione reale (SpinalHDL 1.15.0 + Verilator). Il produttore a monte ha sempre dati pronti (A, B, C…); il consumatore a valle ha `ready=0` ai cicli 2, 3 e 4.
 
-Come leggerle: **ingresso (slave)** è la porta da cui lo stadio *riceve* dal produttore (`ready` lo guida lo stadio, `valid`/`dato` il produttore); **uscita (master)** è la porta da cui lo stadio *emette* verso il consumatore (`valid`/`dato` li guida lo stadio, `ready` il consumatore). `rdy` e `vld` valgono 1 o 0. Il `valid` d'ingresso è omesso perché il produttore ha sempre un dato pronto (vale sempre 1). Una parola è **entrata** quando `rdy=1` in ingresso; è **uscita** quando `vld=1` e `rdy=1` in uscita; `-` in uscita significa nessun dato valido.
+Come leggerle: le colonne seguono i due percorsi dello stadio. A sinistra c'è **ready (←)**, che va all'indietro: prima `rdy` della **porta d'uscita** (master), guidato dal consumatore, poi `rdy` della **porta d'ingresso** (slave), guidato dallo stadio, che è la sua conseguenza. A destra ci sono i **dati (→)**, che vanno in avanti: `dato` offerto dal produttore all'ingresso, poi `vld` e `dato` emessi dallo stadio in uscita (`-` = nessun dato valido). Il `valid` d'ingresso è omesso perché il produttore ha sempre un dato pronto. Una parola è **entrata** quando `rdy=1` all'ingresso, ed è **uscita** quando `vld=1` e `rdy=1` in uscita.
 
 **`m2sPipe()`: registra `valid` e `payload`.** Latenza 1, throughput pieno. Il `ready` resta combinatorio, ma se il registro è vuoto (bolla) lo stadio dichiara `ready` comunque.
 
@@ -111,19 +111,21 @@ Come leggerle: **ingresso (slave)** è la porta da cui lo stadio *riceve* dal pr
 *Schema semplificato.* I due FF (arancio) stanno sul percorso in avanti: `valid` e `payload` escono con un ciclo di ritardo. `ready` resta combinatorio, ma l'OR lo forza a 1 quando il registro è vuoto (bolla), e lo stesso `ready` fa da enable ai FF.
 
 ```
- t | ingresso (slave): rdy dato | uscita (master): vld rdy dato
- 0 |  1   A  |  0   1   -
- 1 |  1   B  |  1   1   A
- 2 |  0   C  |  1   0   B
- 3 |  0   C  |  1   0   B
- 4 |  0   C  |  1   0   B
- 5 |  1   C  |  1   1   B
- 6 |  1   D  |  1   1   C
- 7 |  1   E  |  1   1   D
- 8 |  1   F  |  1   1   E
- 9 |  1   G  |  1   1   F
-10 |  1   H  |  1   1   G
-11 |  1   I  |  1   1   H
+   |  ready (←)  |  dati (→)
+ t | usc.  ingr. | ingr. usc. usc.
+   | rdy   rdy   | dato  vld  dato
+ 0 |    1     1   |  A    0   -
+ 1 |    1     1   |  B    1   A
+ 2 |    0     0   |  C    1   B
+ 3 |    0     0   |  C    1   B
+ 4 |    0     0   |  C    1   B
+ 5 |    1     1   |  C    1   B
+ 6 |    1     1   |  D    1   C
+ 7 |    1     1   |  E    1   D
+ 8 |    1     1   |  F    1   E
+ 9 |    1     1   |  G    1   F
+10 |    1     1   |  H    1   G
+11 |    1     1   |  I    1   H
 ```
 
 **`s2mPipe()`: registra `ready`.** Latenza 0 (`valid`/`payload` passano attraverso un mux), throughput pieno. Al ciclo 2 valle si ferma ma monte vede ancora `ready=1` (è registrato, quindi in ritardo di un ciclo) e consegna C: la parola finisce nel registro di appoggio e `ready` scende solo al ciclo 3. Nessuna parola viene persa.
@@ -134,19 +136,21 @@ Come leggerle: **ingresso (slave)** è la porta da cui lo stadio *riceve* dal pr
 *Schema semplificato.* Il FF sul percorso di `ready` fa sì che l'ingresso veda lo stop con un ciclo di ritardo. Finché non c'è stallo il mux lascia passare `payload` in diretta; al primo stallo la parola in arrivo viene catturata nel FF dati (lo skid), il mux passa a quella salvata e `valid` resta alto grazie all'OR.
 
 ```
- t | ingresso (slave): rdy dato | uscita (master): vld rdy dato
- 0 |  1   A  |  1   1   A
- 1 |  1   B  |  1   1   B
- 2 |  1   C  |  1   0   C
- 3 |  0   D  |  1   0   C
- 4 |  0   D  |  1   0   C
- 5 |  0   D  |  1   1   C
- 6 |  1   D  |  1   1   D
- 7 |  1   E  |  1   1   E
- 8 |  1   F  |  1   1   F
- 9 |  1   G  |  1   1   G
-10 |  1   H  |  1   1   H
-11 |  1   I  |  1   1   I
+   |  ready (←)  |  dati (→)
+ t | usc.  ingr. | ingr. usc. usc.
+   | rdy   rdy   | dato  vld  dato
+ 0 |    1     1   |  A    1   A
+ 1 |    1     1   |  B    1   B
+ 2 |    0     1   |  C    1   C
+ 3 |    0     0   |  D    1   C
+ 4 |    0     0   |  D    1   C
+ 5 |    1     0   |  D    1   C
+ 6 |    1     1   |  D    1   D
+ 7 |    1     1   |  E    1   E
+ 8 |    1     1   |  F    1   F
+ 9 |    1     1   |  G    1   G
+10 |    1     1   |  H    1   H
+11 |    1     1   |  I    1   I
 ```
 
 **`halfPipe()`: registra tutto, ma ha un solo slot.** Accetta una nuova parola solo quando la precedente è uscita (`ready = !rValid`), quindi al massimo una parola ogni 2 cicli: nella finestra di 12 cicli ne escono 5, contro le 8-9 degli altri.
@@ -157,19 +161,21 @@ Come leggerle: **ingresso (slave)** è la porta da cui lo stadio *riceve* dal pr
 *Schema semplificato.* Un solo slot: il FF `valid` si riempie quando entra una parola e si svuota solo quando esce. `ready` verso l'ingresso è la negazione di "slot pieno", quindi finché la parola non è uscita non ne entra un'altra: al massimo una parola ogni 2 cicli.
 
 ```
- t | ingresso (slave): rdy dato | uscita (master): vld rdy dato
- 0 |  1   A  |  0   1   -
- 1 |  0   B  |  1   1   A
- 2 |  1   B  |  0   0   -
- 3 |  0   C  |  1   0   B
- 4 |  0   C  |  1   0   B
- 5 |  0   C  |  1   1   B
- 6 |  1   C  |  0   1   -
- 7 |  0   D  |  1   1   C
- 8 |  1   D  |  0   1   -
- 9 |  0   E  |  1   1   D
-10 |  1   E  |  0   1   -
-11 |  0   F  |  1   1   E
+   |  ready (←)  |  dati (→)
+ t | usc.  ingr. | ingr. usc. usc.
+   | rdy   rdy   | dato  vld  dato
+ 0 |    1     1   |  A    0   -
+ 1 |    1     0   |  B    1   A
+ 2 |    0     1   |  B    0   -
+ 3 |    0     0   |  C    1   B
+ 4 |    0     0   |  C    1   B
+ 5 |    1     0   |  C    1   B
+ 6 |    1     1   |  C    0   -
+ 7 |    1     0   |  D    1   C
+ 8 |    1     1   |  D    0   -
+ 9 |    1     0   |  E    1   D
+10 |    1     1   |  E    0   -
+11 |    1     0   |  F    1   E
 ```
 
 **`s2mPipe().m2sPipe()`: taglia entrambi i percorsi con throughput pieno** (8 parole su 12 cicli, come `m2sPipe` da solo), al prezzo di circa il doppio dei registri.
@@ -180,19 +186,21 @@ Come leggerle: **ingresso (slave)** è la porta da cui lo stadio *riceve* dal pr
 *Schema semplificato.* Due blocchi in serie: `s2mPipe` registra `ready`, `m2sPipe` registra `valid` e `payload`. Entrambi i percorsi hanno un registro in mezzo e il throughput resta pieno.
 
 ```
- t | ingresso (slave): rdy dato | uscita (master): vld rdy dato
- 0 |  1   A  |  0   1   -
- 1 |  1   B  |  1   1   A
- 2 |  1   C  |  1   0   B
- 3 |  0   D  |  1   0   B
- 4 |  0   D  |  1   0   B
- 5 |  0   D  |  1   1   B
- 6 |  1   D  |  1   1   C
- 7 |  1   E  |  1   1   D
- 8 |  1   F  |  1   1   E
- 9 |  1   G  |  1   1   F
-10 |  1   H  |  1   1   G
-11 |  1   I  |  1   1   H
+   |  ready (←)  |  dati (→)
+ t | usc.  ingr. | ingr. usc. usc.
+   | rdy   rdy   | dato  vld  dato
+ 0 |    1     1   |  A    0   -
+ 1 |    1     1   |  B    1   A
+ 2 |    0     1   |  C    1   B
+ 3 |    0     0   |  D    1   B
+ 4 |    0     0   |  D    1   B
+ 5 |    1     0   |  D    1   B
+ 6 |    1     1   |  D    1   C
+ 7 |    1     1   |  E    1   D
+ 8 |    1     1   |  F    1   E
+ 9 |    1     1   |  G    1   F
+10 |    1     1   |  H    1   G
+11 |    1     1   |  I    1   H
 ```
 
 | | taglia | latenza | throughput | flip-flop (payload N bit) |
