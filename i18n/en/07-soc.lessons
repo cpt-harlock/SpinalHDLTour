@@ -1,0 +1,75 @@
+@@@@ lesson
+@@ id: apb-periferica
+@@ title: A peripheral on APB3
+@@ section: Towards a SoC
+@@replace
+// TODO: pulsanti, contatore, azzeramento ::: // TODO: buttons, counter, clear
+// azione su scrittura ::: // action on write
+// pilota un segnale esistente ::: // drives an existing signal
+// registro in sola lettura ::: // read-only register
+@@theory
+In a SoC the CPU talks to peripherals through memory-mapped registers. Writing the address decoding by hand is tedious and error-prone; in SpinalHDL you use a **BusSlaveFactory**, which generates the logic for any supported bus (APB3, AXI4-Lite, Wishbone, BMB, TileLink…):
+
+{{code:1}}
+
+Each call adds an entry to the register map; the factory generates the logic at the end of the component's elaboration. With `bitOffset` you can put several fields in the same 32-bit register.
+
+APB3 is the simplest bus of the AMBA family: two-phase transactions (`PSEL` then `PENABLE`), no bursts, ideal for slow peripherals such as GPIO, UART and timers. In SpinalHDL's SoCs (Briey, Murax, and the peripherals used with VexRiscv/VexiiRiscv) it is used exactly like this, behind a bridge from the main bus.
+
+If you also need automatic documentation of the register map (C header, HTML), there is a richer alternative: **RegIf** (`BusInterface`), mentioned in the guide.
+@@task
+A 32-bit "LEDs and buttons" peripheral:
+
+| Offset | Access | Content |
+|---|---|---|
+| `0x00` | R/W | LEDs (8 bits), reset to 0 |
+| `0x04` | R | buttons (4 bits), **synchronised** with `BufferCC` |
+| `0x08` | R | 32-bit free-running counter |
+| `0x0C` | W | any write clears the counter |
+
+The LED register is already there; add the other three.
+
+@@@@ lesson
+@@ id: mini-soc
+@@ title: A mini SoC: the APB decoder
+@@ section: Towards a SoC
+@@replace
+// TODO: Apb3Decoder ::: // TODO: Apb3Decoder
+@@theory
+With several peripherals you need a **decoder**: it receives the bus from the master (the CPU, or a bridge) and activates the right peripheral based on the address.
+
+{{code:1}}
+
+`SizeMapping(base, size)` describes an address window. Each peripheral sees only the addresses **relative** to its window, which is why peripherals have a smaller `addressWidth` than the main bus (the decoder checks this with an `assert`).
+
+It is the structure of Murax, VexRiscv's small reference SoC: CPU → bridge → `Apb3Decoder` → GPIO, UART, timer. In your SoC on the ULX3S or Artix the "CPU" part will be VexiiRiscv, but the peripherals part is written exactly like this.
+
+Peripherals can be your own (like in the previous lesson) or from the library: `Apb3Gpio`, `Apb3UartCtrl`, timers, SPI and I²C controllers are already available in `spinal.lib`.
+@@task
+The top level exposes an APB3 bus with 12 address bits. Instantiate **two** `LedButtons` peripherals (the one from the previous lesson, already included) and map them at `0x000` and `0x100`, 256 bytes each, with `Apb3Decoder`. The LEDs of the two peripherals come out concatenated on `leds` (16 bits), the buttons are shared.
+
+@@@@ lesson
+@@ id: plugin
+@@ title: Plugins and Fiber, the VexiiRiscv style
+@@ section: Towards a SoC
+@@replace
+// TODO: StepWhen(n) ::: // TODO: StepWhen(n)
+// TODO: altri plugin ::: // TODO: other plugins
+// aspetta che tutti abbiano registrato ::: // wait until everyone has registered
+@@theory
+VexiiRiscv is not one big component with lots of parameters: it is a **host** to which **plugins** are added, each of which contributes a piece of hardware (fetch, decoder, ALU, MMU, caches…). Adding an instruction or removing a unit means adding or removing a plugin from the list.
+
+The mechanism, in `spinal.lib.misc.plugin`:
+
+- a `PluginHost` (usually inside a `Component`) collects the plugins with `host.asHostOf(p1, p2, ...)`;
+- a plugin extends `FiberPlugin` and finds the others with `host[OtherPlugin]`;
+- elaboration happens in **phases** managed by *fibers* (elaboration coroutines): `during setup { ... }` runs first, `during build new Area { ... }` afterwards, when everyone has finished setup;
+- with **locks** a plugin can say "do not build your hardware yet, I must first register something with you": `retain()` in setup, `release()` when done.
+
+This is how, for example, every execution plugin registers its own opcodes with the decoder before the decoder generates its logic. The code on the right shows the pattern in miniature: one plugin owns a register, other plugins add increments to it, and the owning plugin generates the sum only when everyone has spoken.
+
+In the Verilog you will see a single module with names that reflect the plugins (`CounterPlugin_logic_value`…): plugins are Scala structure, not RTL hierarchy.
+@@task
+`CounterPlugin` sums, every cycle, all the increments registered in `increments`, but only after the plugins that *retained* it (with the lock) have finished. The `StepBy` plugin registers one.
+
+Add to the host **a second** `StepBy(5)` and a new plugin `StepWhen(n)` that registers an increment of `n` **only when** the `boost` input is high (hint: register `Mux(boost, U(n), U(0))`; you create the `boost` input in the plugin with `in Bool()` inside the build area). Run it and check in the Verilog that the sum contains all the contributions.

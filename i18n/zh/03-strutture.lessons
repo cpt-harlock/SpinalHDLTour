@@ -1,0 +1,107 @@
+@@@@ lesson
+@@ id: bundle
+@@ title: Bundle：复合类型
+@@ section: 数据结构
+@@replace
+// asBits metterebbe r nei bit bassi: costruiamo l'ordine a mano ::: // asBits 会把 r 放在低位：我们手动构造顺序
+@@theory
+`Bundle` 是一种结构体：把一组带名字的信号组合起来，作为单一类型来声明、赋值和传递。你已经用它写过 `io`；定义自己的 bundle 同样简单：
+
+{{code:1}}
+
+由于它是 Scala 类，bundle 可以带**参数**（上面的位宽）和生成硬件的**方法**：
+
+{{code:2}}
+
+有用的操作：
+
+- `a := b` 按字段逐个赋值（名称必须一致）；
+- `x.asBits` 把所有字段拼接成一个 `Bits`；**第一个声明的字段位于最低有效位**；
+- `x.assignFromBits(bits)` 做相反的操作；
+- 在 Verilog 中每个字段都会变成独立的信号：`io_in_r`、`io_in_g`……
+
+对于带视频输出的 SoC 的 I/O，定义清晰的像素 bundle 可以避免很多位序错误。
+@@task
+把 RGB888 像素转换为 RGB565，取每个通道的最高有效位（分别为 5、6、5 位）。然后生成 `packed`，即标准 RGB565 格式的 16 位字：红色在第 15..11 位，绿色在第 10..5 位，蓝色在第 4..0 位。
+
+`packed` 请使用 `##`，并与 `asBits` 的结果比较（记住字段顺序）。
+
+@@@@ lesson
+@@ id: vec
+@@ title: Vec 与归约
+@@ section: 数据结构
+@@replace
+// 4 porte ::: // 4 个端口
+// 4 registri ::: // 4 个寄存器
+@@theory
+`Vec(类型, n)` 是由 `n` 个相同类型元素组成的硬件数组：
+
+{{code:1}}
+
+两种索引方式，在硬件中差别很大：
+
+- 用 **Scala 整数** `v(2)`：只是连到第三个元素的一条连线，零成本；
+- 用**信号** `v(io.sel)`：生成多路选择器（读）或译码器（写）。
+
+`Vec` 同时也是一个 Scala 集合，所以可以使用 `map`、`zip`、`foreach`、`reduce`。对于归约，还有专为硬件设计的版本：
+
+{{code:2}}
+
+`reduce` 会构造由 `n - 1` 个运算符组成的线性链（关键路径很长），而 `reduceBalancedTree` 构造深度为 `log2(n)` 的**树**。这与 GPU 上的并行归约是同一个思路，只不过用来优化时序。
+@@task
+给定 8 个 8 位的值：
+
+- `maximum` 是最大值，用 `reduceBalancedTree` 和 `Mux` 计算；
+- `selected` 是动态索引 `sel` 处的值；
+- `anyZero` 在至少有一个值为零时为真（提示：`map(_ === 0)`，然后对 `Vec[Bool]` 用 `orR`，或者用 `reduce(_ || _)`）。
+
+@@@@ lesson
+@@ id: mem
+@@ title: 存储器与由 Scala 生成的 ROM
+@@ section: 数据结构
+@@replace
+// TODO: tabella calcolata in Scala ::: // TODO: 用 Scala 计算出的表
+@@theory
+`Mem(类型, 深度)` 声明一个存储器。端口通过调用方法创建：
+
+| 方法 | 端口 |
+|---|---|
+| `mem.readAsync(addr)` | 组合逻辑读（LUT RAM） |
+| `mem.readSync(addr, enable)` | 寄存器输出的读，延迟一个周期（Block RAM） |
+| `mem.write(addr, data, enable)` | 同步写 |
+| `mem.readWriteSync(...)` | 单个读/写端口 |
+
+要让综合工具推断出 BRAM，几乎总是需要**同步读**：代价是一个周期的延迟。
+
+初始内容通过 `initialContent`（或 `mem.init(...)`）传入，它是普通的 Scala 集合：你可以在展开期间用任何数学运算**计算出它**。正弦表、滤波器系数、微码、从文件读入的小型 bootloader：这是“Scala 即生成器”思路回报最大的地方之一。
+
+默认情况下 SpinalHDL 把内容写入由 `$readmemb` 读取的 `.bin` 文件。使用 `SpinalConfig(inlineRom = true)` 时，ROM 内容会直接写进 Verilog：对本教程很方便。
+@@task
+构建一个**正弦 ROM**：64 个 8 位有符号采样，覆盖一个完整周期：第 `i` 个采样的值为 `round(127 * sin(2π·i/64))`。用 Scala 的 `Seq.tabulate` 计算该表，用 `initialContent` 创建 `Mem`，并用 `readSync` 读取。
+
+使用 `SpinalConfig(inlineRom = true)` 生成，以便在 Verilog 中看到这些值。
+
+注意一个真实存在的陷阱：`import spinal.lib._` 会引入包 `spinal.lib.math`，它会**遮蔽** `scala.math`。所以要写 `scala.math.sin`、`scala.math.Pi`、`scala.math.round`，否则 Scala 编译器会报告 `sin` 不存在。典型症状：`object math is not a member of package spinal`（如果你写了 `spinal.math`）或 `not found: value sin`。
+
+第二个陷阱：Scala 的 `Seq` 是**不可变**的。不能用 `table(i) = ...` 来填充它（报错 `value update is not a member of Seq[...]`）。请直接用 `Seq.tabulate(n)(i => ...)` 构造；如果确实需要逐个元素写入，可以使用 `Array` 或 `ArrayBuffer`，最后再转换成 `Seq`。记住这是在展开期间运行的 Scala 代码：它不生成硬件，也与 `Mem` 无关。
+
+@@@@ lesson
+@@ id: enum
+@@ title: 枚举
+@@ section: 数据结构
+@@replace
+// TODO: switch(state) { is(Light.RED) { ... } ... } ::: // TODO: switch(state) { is(Light.RED) { ... } ... }
+@@theory
+`SpinalEnum` 定义一个带符号值的类型：
+
+{{code:1}}
+
+用 `===` 比较，在 `switch/is` 中使用；在 Verilog 中会得到带名字的 `localparam`，以及在波形中可见的调试字符串。
+
+**编码**方式在声明时选择：`SpinalEnum(binarySequential)`（默认）、`binaryOneHot`、`graySequential`，或者用 `defaultEncoding = SpinalEnumEncoding("custom")(RED -> 1, ...)` 手动指定。在 FPGA 上独热码（one-hot）通常更快；二进制编码使用的触发器更少。
+
+枚举是手写状态机的基础。后面我们会看到 `StateMachine` 库，它会替你生成状态机。
+@@task
+一个**红绿灯**：红灯 6 个周期，绿灯 5 个周期，黄灯 2 个周期，然后再回到红灯。使用一个 `Light` 状态寄存器、一个计数器 `timer` 和一个 `switch`。输出 `red`、`green`、`yellow` 在对应状态下为真。
+
+然后试着把编码改成 `binaryOneHot`，并观察 Verilog。

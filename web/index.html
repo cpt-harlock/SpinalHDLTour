@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -35,6 +35,8 @@ button{font:inherit;cursor:pointer}
 .brand{font-weight:600;font-size:17px;white-space:nowrap;display:flex;align-items:center;gap:8px}
 .brand b{color:var(--copper)}
 .crumb{flex:1;color:#a9c7b8;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bbtn.lang{padding:0 6px;appearance:auto;color:#e6f2ea}
+.lang option{color:#111;background:#fff}
 .bbtn{background:transparent;border:1px solid #2f5c4a;color:#e6f2ea;border-radius:8px;min-height:40px;padding:0 12px;display:inline-flex;align-items:center;gap:8px;font-size:14px}
 .bbtn:hover{border-color:var(--copper)}
 .short{display:none}.bbtn{white-space:nowrap}
@@ -141,41 +143,42 @@ select.files{background:#13261f;color:#d8eee2;border:1px solid #2f5c4a;border-ra
 </head>
 <body>
 <header class="bar">
-  <button class="bbtn" id="tocBtn" aria-label="Indice delle lezioni">☰ <span class="long">Indice</span></button>
-  <div class="brand">Tour di <b>SpinalHDL</b> <span class="long" style="font-weight:400;color:#a9c7b8">v1.15</span></div>
+  <button class="bbtn" id="tocBtn" aria-label="Lesson index">☰ <span class="long" data-i="index">Index</span></button>
+  <div class="brand"><span data-ih="brand">A Tour of <b>SpinalHDL</b></span> <span class="long" style="font-weight:400;color:#a9c7b8">v1.15</span></div>
   <div class="crumb" id="crumb"></div>
-  <button class="bbtn" id="runnerBtn"><span class="pill" id="pill"></span><span id="modeLabel" class="long">Output precompilati</span><span class="short">Runner</span></button>
+  <select class="bbtn lang" id="langSel" aria-label="Language"><option value="en">English</option><option value="it">Italiano</option><option value="zh">中文</option></select>
+  <button class="bbtn" id="runnerBtn"><span class="pill" id="pill"></span><span id="modeLabel" class="long"></span><span class="short">Runner</span></button>
   <svg class="wave" viewBox="0 0 400 8" preserveAspectRatio="none" aria-hidden="true"><path d="M0 7 H10 V1 H30 V7 H50 V1 H70 V7 H90 V1 H110 V7 H130 V1 H150 V7 H170 V1 H190 V7 H210 V1 H230 V7 H250 V1 H270 V7 H290 V1 H310 V7 H330 V1 H350 V7 H370 V1 H390 V7 H400" fill="none" stroke="#d27b33" stroke-width="1" vector-effect="non-scaling-stroke"/></svg>
 </header>
 
 <main>
   <article class="lesson" id="lesson" tabindex="-1">
-    <div class="sec" id="sec">Caricamento…</div>
-    <h1 id="title">Tour di SpinalHDL</h1>
-    <div class="prose" id="theory"><p>Caricamento delle lezioni…</p></div>
-    <section class="task prose" id="taskBox"><h2 id="taskTitle">Esercizio</h2><div id="task"></div></section>
+    <div class="sec" id="sec">Loading…</div>
+    <h1 id="title">A Tour of SpinalHDL</h1>
+    <div class="prose" id="theory"><p>Loading lessons…</p></div>
+    <section class="task prose" id="taskBox"><h2 id="taskTitle">Exercise</h2><div id="task"></div></section>
     <div class="refs" id="refs"></div>
-    <nav class="pager" aria-label="Navigazione lezioni">
-      <button class="pbtn" id="prev">‹ Precedente</button>
+    <nav class="pager" aria-label="Lesson navigation">
+      <button class="pbtn" id="prev"></button>
       <span class="count" id="count"></span>
-      <button class="pbtn" id="next">Successiva ›</button>
+      <button class="pbtn" id="next"></button>
     </nav>
   </article>
 
-  <section class="side" aria-label="Editor e output">
+  <section class="side" aria-label="Editor and output">
     <div class="pane" id="editorPane"></div>
     <div>
       <div class="tools">
-        <button class="run" id="runBtn" title="Ctrl+Invio">▶ Esegui</button>
-        <button class="tbtn" id="resetBtn">Reimposta</button>
-        <button class="tbtn" id="solBtn">Soluzione</button>
-        <button class="tbtn" id="copyBtn">Copia codice</button>
+        <button class="run" id="runBtn" title="Ctrl+Enter"></button>
+        <button class="tbtn" id="resetBtn"></button>
+        <button class="tbtn" id="solBtn"></button>
+        <button class="tbtn" id="copyBtn"></button>
         <div class="status" id="status"></div>
       </div>
       <div class="outhead" role="tablist">
         <button class="tab" role="tab" id="tabV" aria-selected="true">Verilog</button>
         <button class="tab" role="tab" id="tabC" aria-selected="false">Console</button>
-        <select class="files" id="fileSel" aria-label="File generato"></select>
+        <select class="files" id="fileSel" aria-label="Generated file"></select>
         <span class="origin" id="origin"></span>
       </div>
     </div>
@@ -187,19 +190,15 @@ select.files{background:#13261f;color:#d8eee2;border:1px solid #2f5c4a;border-ra
   </section>
 </main>
 
-<div class="drawer" id="tocDrawer"><nav class="toc" id="toc" aria-label="Indice"></nav></div>
+<div class="drawer" id="tocDrawer"><nav class="toc" id="toc" aria-label="Index"></nav></div>
 
 <div class="drawer" id="runnerDrawer">
   <div class="modal" role="dialog" aria-labelledby="rt">
-    <button class="x" id="closeRunner" aria-label="Chiudi">✕</button>
-    <h2 id="rt">Compilare il tuo codice</h2>
+    <button class="x" id="closeRunner" aria-label="Close">✕</button>
+    <h2 id="rt"></h2>
     <div class="prose" id="runnerText">
       <p id="runnerState"></p>
-      <p>La pagina pubblicata non può eseguire Scala: mostra l'output <b>reale</b> del codice di partenza e della soluzione di ogni lezione, ottenuto con SpinalHDL v1.15.0 (Scala 2.12.18) e Verilator 5.020. Per compilare il <b>tuo</b> codice serve il runner locale, che serve questa stessa pagina dal tuo computer e compila con SpinalHDL vero.</p>
-      <p>Il pacchetto <code>spinal-tour-runner.zip</code> è allegato nella conversazione con Claude. Ti servono Python 3, un JDK 17 o 21 e <a href="https://scala-cli.virtuslab.org/install">scala-cli</a>; per le lezioni di simulazione anche Verilator.</p>
-<pre>unzip spinal-tour-runner.zip &amp;&amp; cd spinal-tour-runner
-python3 tour_server.py          # poi apri http://127.0.0.1:8765</pre>
-      <p>La prima compilazione scarica SpinalHDL da Maven Central e richiede circa un minuto; le successive qualche secondo. Il server ascolta solo su 127.0.0.1 e accetta richieste solo dalla propria pagina. Il codice salvato nel browser non passa da una versione all'altra: usa <i>Copia codice</i> se vuoi portarlo con te.</p>
+      <div id="runnerBody"></div>
     </div>
   </div>
 </div>
@@ -209,12 +208,99 @@ python3 tour_server.py          # poi apri http://127.0.0.1:8765</pre>
 <script>
 {
 const L = window.TOUR_LESSONS || [];
+function store_get(k){ try { return localStorage.getItem('spinaltour:' + k); } catch(e) { return null; } }
 const $ = id => document.getElementById(id);
 const store = {
   get(k){ try { return localStorage.getItem('spinaltour:' + k); } catch(e) { return null; } },
   set(k, v){ try { localStorage.setItem('spinaltour:' + k, v); } catch(e) {} },
   del(k){ try { localStorage.removeItem('spinaltour:' + k); } catch(e) {} }
 };
+
+const I18N = {
+en: {
+  brand: 'A Tour of <b>SpinalHDL</b>', index: 'Index', loadingSec: 'Loading…', loadingTheory: 'Loading lessons…',
+  idx_aria: 'Lesson index', prev: '‹ Previous', next: 'Next ›', run: '▶ Run', reset: 'Reset', solution: 'Solution', copy: 'Copy code',
+  exercise: 'Exercise', example: 'Example', taskEx: 'Exercise', taskExample: 'Try it', seen: 'run',
+  doc: 'Doc', guide: 'Go deeper in the practical guide: ',
+  modePre: 'Precompiled output', modeLive: 'Local runner',
+  hint: 'Ctrl+Enter to run', rt: 'Compile your own code',
+  statusReset: 'Starter code restored', statusSol: 'Solution loaded in the editor (Reset to go back)',
+  copied: 'Code copied', copyFail: 'Copy not allowed: code selected, press Ctrl+C',
+  compiling: 'Compiling… ', done: 'Done', error: 'Error', inT: ' in ', unreach: 'Runner not reachable: ',
+  originLive: 'compiled on your computer', originReal: 'real output, precompiled', originStarter: 'starter code · precompiled',
+  originSol: 'solution · precompiled', originMod: 'modified code', originSolOther: 'solution · precompiled (not your code)',
+  okElab: 'Elaboration succeeded', failElab: 'Elaboration failed (expected: read the console)',
+  needRunner: 'The local runner is needed for modified code',
+  pressRun: '// Press ▶ Run to see the generated Verilog.\n',
+  noVerilog: '// No Verilog file: this lesson runs a simulation.\n// The output is in the Console tab.\n',
+  elabFailed: '// Elaboration failed: read the error in the Console tab.\n',
+  modified: '<p><b>You changed the code.</b> This page cannot compile Scala: it only shows the real output of the starter code and of the solution.</p><p>To compile your own code start the local runner (button at the top right). Meanwhile you can compare your work with the Verilog of the solution.</p><p><button class="run" id="showSolOut">Show the solution’s output</button></p>',
+  liveOn: 'Local runner active', liveOnTail: ': <i>Run</i> compiles the editor code on your computer.',
+  verOn: ', Verilator present', verOff: ', Verilator missing', preOn: '<b>You are in precompiled mode.</b>',
+  runnerBody: `<p>The published page cannot run Scala: it shows the <b>real</b> output of the starter code and of the solution of every lesson, obtained with SpinalHDL v1.15.0 (Scala 2.12.18) and Verilator 5.020. To compile <b>your</b> code you need the local runner, which serves this same page from your computer and compiles with the real SpinalHDL.</p>
+<p>Get the project from the repository, then you need Python 3, a JDK 17 or 21 and <a href="https://scala-cli.virtuslab.org/install">scala-cli</a>; for the simulation lessons also Verilator.</p>
+<pre>git clone https://github.com/cpt-harlock/SpinalHDLTour &amp;&amp; cd SpinalHDLTour
+python3 runner/tour_server.py     # then open http://127.0.0.1:8765</pre>
+<p>The first compilation downloads SpinalHDL from Maven Central and takes about a minute; later ones a few seconds. The server listens only on 127.0.0.1 and accepts requests only from its own page. Code saved in the browser does not carry over between versions: use <i>Copy code</i> if you want to take it with you.</p>`
+},
+it: {
+  brand: 'Tour di <b>SpinalHDL</b>', index: 'Indice', loadingSec: 'Caricamento…', loadingTheory: 'Caricamento delle lezioni…',
+  idx_aria: 'Indice delle lezioni', prev: '‹ Precedente', next: 'Successiva ›', run: '▶ Esegui', reset: 'Reimposta', solution: 'Soluzione', copy: 'Copia codice',
+  exercise: 'esercizio', example: 'esempio', taskEx: 'Esercizio', taskExample: 'Da provare', seen: 'eseguita',
+  doc: 'Doc', guide: 'Approfondisci nella guida pratica: ',
+  modePre: 'Output precompilati', modeLive: 'Runner locale',
+  hint: 'Ctrl+Invio per eseguire', rt: 'Compilare il tuo codice',
+  statusReset: 'Codice di partenza ripristinato', statusSol: 'Soluzione caricata nell’editor (Reimposta per tornare indietro)',
+  copied: 'Codice copiato', copyFail: 'Copia non permessa: codice selezionato, usa Ctrl+C',
+  compiling: 'Compilazione… ', done: 'Fatto', error: 'Errore', inT: ' in ', unreach: 'Runner non raggiungibile: ',
+  originLive: 'compilato sul tuo computer', originReal: 'output reale, precompilato', originStarter: 'codice di partenza · precompilato',
+  originSol: 'soluzione · precompilato', originMod: 'codice modificato', originSolOther: 'soluzione · precompilato (non il tuo codice)',
+  okElab: 'Elaborazione riuscita', failElab: 'Elaborazione fallita (atteso: leggi la console)',
+  needRunner: 'Serve il runner locale per il codice modificato',
+  pressRun: '// Premi ▶ Esegui per vedere il Verilog generato.\n',
+  noVerilog: '// Nessun file Verilog: questa lezione esegue una simulazione.\n// L’output è nella scheda Console.\n',
+  elabFailed: '// Elaborazione fallita: leggi l’errore nella scheda Console.\n',
+  modified: '<p><b>Hai modificato il codice.</b> Questa pagina non può compilare Scala: mostra solo l’output reale del codice di partenza e della soluzione.</p><p>Per compilare il tuo codice avvia il runner locale (pulsante in alto a destra). Intanto puoi confrontare il tuo lavoro con il Verilog della soluzione.</p><p><button class="run" id="showSolOut">Mostra l’output della soluzione</button></p>',
+  liveOn: 'Runner locale attivo', liveOnTail: ': <i>Esegui</i> compila il codice dell’editor sul tuo computer.',
+  verOn: ', Verilator presente', verOff: ', Verilator assente', preOn: '<b>Ora sei in modalità precompilata.</b>',
+  runnerBody: `<p>La pagina pubblicata non può eseguire Scala: mostra l'output <b>reale</b> del codice di partenza e della soluzione di ogni lezione, ottenuto con SpinalHDL v1.15.0 (Scala 2.12.18) e Verilator 5.020. Per compilare il <b>tuo</b> codice serve il runner locale, che serve questa stessa pagina dal tuo computer e compila con SpinalHDL vero.</p>
+<p>Scarica il progetto dal repository; ti servono Python 3, un JDK 17 o 21 e <a href="https://scala-cli.virtuslab.org/install">scala-cli</a>; per le lezioni di simulazione anche Verilator.</p>
+<pre>git clone https://github.com/cpt-harlock/SpinalHDLTour &amp;&amp; cd SpinalHDLTour
+python3 runner/tour_server.py     # poi apri http://127.0.0.1:8765</pre>
+<p>La prima compilazione scarica SpinalHDL da Maven Central e richiede circa un minuto; le successive qualche secondo. Il server ascolta solo su 127.0.0.1 e accetta richieste solo dalla propria pagina. Il codice salvato nel browser non passa da una versione all'altra: usa <i>Copia codice</i> se vuoi portarlo con te.</p>`
+},
+zh: {
+  brand: '<b>SpinalHDL</b> 之旅', index: '目录', loadingSec: '加载中…', loadingTheory: '正在加载课程…',
+  idx_aria: '课程目录', prev: '‹ 上一课', next: '下一课 ›', run: '▶ 运行', reset: '重置', solution: '参考答案', copy: '复制代码',
+  exercise: '练习', example: '示例', taskEx: '练习', taskExample: '动手试试', seen: '已运行',
+  doc: '文档', guide: '在实用指南中深入阅读：',
+  modePre: '预编译输出', modeLive: '本地运行器',
+  hint: 'Ctrl+Enter 运行', rt: '编译你自己的代码',
+  statusReset: '已恢复初始代码', statusSol: '参考答案已载入编辑器（点“重置”可返回）',
+  copied: '代码已复制', copyFail: '无法复制：代码已选中，请按 Ctrl+C',
+  compiling: '编译中… ', done: '完成', error: '出错', inT: '，用时 ', unreach: '无法连接运行器：',
+  originLive: '已在你的电脑上编译', originReal: '真实输出，预编译', originStarter: '初始代码 · 预编译',
+  originSol: '参考答案 · 预编译', originMod: '已修改的代码', originSolOther: '参考答案 · 预编译（不是你的代码）',
+  okElab: '展开（elaboration）成功', failElab: '展开失败（符合预期：请查看控制台）',
+  needRunner: '修改后的代码需要本地运行器',
+  pressRun: '// 点击 ▶ 运行 查看生成的 Verilog。\n',
+  noVerilog: '// 没有 Verilog 文件：本课运行的是仿真。\n// 输出在“Console”标签页。\n',
+  elabFailed: '// 展开失败：请在“Console”标签页查看错误。\n',
+  modified: '<p><b>你修改了代码。</b>本页面无法编译 Scala，只能显示初始代码和参考答案的真实输出。</p><p>要编译你自己的代码，请启动本地运行器（右上角按钮）。在此之前，你可以把自己的结果与参考答案的 Verilog 对照。</p><p><button class="run" id="showSolOut">显示参考答案的输出</button></p>',
+  liveOn: '本地运行器已启用', liveOnTail: '：“运行”会在你的电脑上编译编辑器中的代码。',
+  verOn: '，已检测到 Verilator', verOff: '，未检测到 Verilator', preOn: '<b>当前为预编译模式。</b>',
+  runnerBody: `<p>发布的页面无法运行 Scala：它展示每一课初始代码和参考答案的<b>真实</b>输出，由 SpinalHDL v1.15.0（Scala 2.12.18）和 Verilator 5.020 生成。要编译<b>你自己的</b>代码，需要本地运行器：它在你的电脑上提供这个页面，并用真正的 SpinalHDL 编译。</p>
+<p>从代码仓库获取项目；需要 Python 3、JDK 17 或 21 以及 <a href="https://scala-cli.virtuslab.org/install">scala-cli</a>；仿真课程还需要 Verilator。</p>
+<pre>git clone https://github.com/cpt-harlock/SpinalHDLTour &amp;&amp; cd SpinalHDLTour
+python3 runner/tour_server.py     # 然后打开 http://127.0.0.1:8765</pre>
+<p>第一次编译会从 Maven Central 下载 SpinalHDL，约需一分钟；之后只需几秒。服务器只监听 127.0.0.1，并且只接受来自自己页面的请求。浏览器中保存的代码不会在不同版本之间保留：如需带走，请使用“复制代码”。</p>`
+}
+};
+let lang = (store_get('lang') || 'en');
+if (!I18N[lang]) lang = 'en';
+const t = k => (I18N[lang] && I18N[lang][k] !== undefined) ? I18N[lang][k] : I18N.en[k];
+const lt = l => l.tr[lang] || l.tr.en;
+const outOf = l => l.out[lang] || l.out.en;
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const norm = s => String(s).replace(/\r/g,'').split('\n').map(l => l.replace(/\s+$/,'')).join('\n').trim();
 
@@ -237,44 +323,45 @@ editor.on('change', () => {
   saveT = setTimeout(() => {
     const l = L[idx]; if (!l) return;
     const v = editor.getValue();
-    if (norm(v) === norm(l.starter)) store.del('code:' + l.id); else store.set('code:' + l.id, v);
+    if (norm(v) === norm(lt(l).starter)) store.del('code:' + l.id); else store.set('code:' + l.id, v);
   }, 300);
 });
 
 function renderToc(){
   let html = '', sec = '';
   L.forEach((l, i) => {
-    if (l.section !== sec) { sec = l.section; html += '<h3>' + esc(sec) + '</h3>'; }
-    html += '<a href="#' + esc(l.id) + '"' + (i === idx ? ' aria-current="true"' : '') + '><span class="n">' + (i + 1) + '</span><span>' + esc(l.title) + '</span>' + (seen.has(l.id) ? '<span class="seen" title="eseguita">✓</span>' : '') + '</a>';
+    const x = lt(l);
+    if (x.section !== sec) { sec = x.section; html += '<h3>' + esc(sec) + '</h3>'; }
+    html += '<a href="#' + esc(l.id) + '"' + (i === idx ? ' aria-current="true"' : '') + '><span class="n">' + (i + 1) + '</span><span>' + esc(x.title) + '</span>' + (seen.has(l.id) ? '<span class="seen" title="' + esc(t('seen')) + '">✓</span>' : '') + '</a>';
   });
   $('toc').innerHTML = html;
 }
 
-function show(i){
+function show(i, keepCode){
   if (!L.length) return;
   idx = Math.max(0, Math.min(L.length - 1, i));
-  const l = L[idx];
+  const l = L[idx], x = lt(l);
   store.set('last', l.id);
-  $('sec').textContent = l.section;
-  $('title').innerHTML = esc(l.title) + '<span class="kind" style="color:' + (l.kind === 'esercizio' ? 'var(--copper2)' : 'var(--ok)') + '">' + (l.kind === 'esercizio' ? 'esercizio' : 'esempio') + '</span>';
-  $('crumb').textContent = l.section + ' › ' + l.title;
-  $('theory').innerHTML = l.theory;            // HTML generato dal build da testo nostro
-  $('task').innerHTML = l.task;
-  $('taskTitle').textContent = l.kind === 'esercizio' ? 'Esercizio' : 'Da provare';
-  let refs = l.docs.map(d => '<a href="' + esc(d.url) + '" target="_blank" rel="noopener">Doc: ' + esc(d.label) + ' ↗</a>').join('');
-  if (l.guide) refs += '<span>Approfondisci nella guida pratica: ' + esc(l.guide) + '</span>';
+  const isEx = l.kind === 'esercizio';
+  $('sec').textContent = x.section;
+  $('title').innerHTML = esc(x.title) + '<span class="kind" style="color:' + (isEx ? 'var(--copper2)' : 'var(--ok)') + '">' + esc(isEx ? t('exercise') : t('example')) + '</span>';
+  $('crumb').textContent = x.section + ' › ' + x.title;
+  $('theory').innerHTML = x.theory;            // HTML generated at build time from our own text
+  $('task').innerHTML = x.task;
+  $('taskTitle').textContent = isEx ? t('taskEx') : t('taskExample');
+  let refs = l.docs.map(d => '<a href="' + esc(d.url) + '" target="_blank" rel="noopener">' + esc(t('doc')) + ': ' + esc(d.label) + ' ↗</a>').join('');
+  if (l.guide) refs += '<span>' + esc(t('guide')) + esc(l.guide) + '</span>';
   $('refs').innerHTML = refs;
   $('count').textContent = (idx + 1) + ' / ' + L.length;
   $('prev').disabled = idx === 0;
   $('next').disabled = idx === L.length - 1;
-  $('solBtn').hidden = l.solution === l.starter;
-  editor.setValue(store.get('code:' + l.id) || l.starter);
-  editor.clearHistory();
+  $('solBtn').hidden = x.solution === x.starter;
+  if (!keepCode) { editor.setValue(store.get('code:' + l.id) || x.starter); editor.clearHistory(); }
   $('lesson').scrollTop = 0;
   if (location.hash.slice(1) !== l.id) history.replaceState(null, '', '#' + l.id);
   current = null;
   showResult(null);
-  $('status').textContent = 'Ctrl+Invio per eseguire';
+  $('status').textContent = t('hint');
   renderToc();
 }
 
@@ -283,7 +370,7 @@ function colorConsole(t){
     if (/error|Error|ERROR|LATCH|VIOLATION|Exception|failed|MISMATCH/.test(line)) return '<span class="e">' + line + '</span>';
     if (/\[Warning\]|warning/.test(line)) return '<span class="w">' + line + '</span>';
     if (/^\[(Progress|Runtime|Done)\]/.test(line)) return '<span class="d">' + line + '</span>';
-    if (/^(ok|test parziale ok)/.test(line)) return '<span class="o">' + line + '</span>';
+    if (/^(ok|partial test ok|test parziale ok)/.test(line)) return '<span class="o">' + line + '</span>';
     return line;
   }).join('\n');
 }
@@ -305,7 +392,7 @@ function showResult(r, originText){
   $('origin').textContent = originText || '';
   if (!r) {
     $('fileSel').innerHTML = '';
-    viewer.setValue('// Premi ▶ Esegui per vedere il Verilog generato.\n');
+    viewer.setValue(t('pressRun'));
     $('console').textContent = '';
     $('notice').hidden = true;
     setTab('v');
@@ -315,9 +402,9 @@ function showResult(r, originText){
   const names = Object.keys(r.files || {});
   $('fileSel').innerHTML = names.map(n => '<option>' + esc(n) + '</option>').join('');
   if (names.length) viewer.setValue(r.files[names[0]]);
-  else viewer.setValue(r.ok ? '// Nessun file Verilog: questa lezione esegue una simulazione.\n// L’output è nella scheda Console.\n' : '// Elaborazione fallita: leggi l’errore nella scheda Console.\n');
+  else viewer.setValue(r.ok ? t('noVerilog') : t('elabFailed'));
   $('console').innerHTML = colorConsole(r.console || '');
-  const wantConsole = !r.ok || !names.length || names.every(n => /simulazione/.test(n));
+  const wantConsole = !r.ok || !names.length || names.every(n => /\(sim\)/.test(n));
   setTab(wantConsole ? 'c' : 'v');
   if (!r.ok) {
     const el = [...$('console').querySelectorAll('.e')].find(x => /DETECTED|VIOLATION|MISMATCH|error:|AssertionError|NO DRIVER|HIERARCHY/.test(x.textContent));
@@ -327,40 +414,37 @@ function showResult(r, originText){
 
 async function run(){
   if (busy || !L.length) return;
-  const l = L[idx];
+  const l = L[idx], x = lt(l), o = outOf(l);
   const code = editor.getValue();
   if (live) {
     busy = true;
     const t0 = performance.now();
-    const tick = setInterval(() => { $('status').innerHTML = '<span class="spin"></span>Compilazione… ' + ((performance.now() - t0) / 1000).toFixed(0) + ' s'; }, 250);
+    const tick = setInterval(() => { $('status').innerHTML = '<span class="spin"></span>' + esc(t('compiling')) + ((performance.now() - t0) / 1000).toFixed(0) + ' s'; }, 250);
     try {
       const resp = await fetch('api/run', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Spinal-Tour': '1' }, body: JSON.stringify({ code }) });
       const r = await resp.json();
-      showResult(r, 'compilato sul tuo computer');
-      $('status').textContent = (r.ok ? 'Fatto' : 'Errore') + ' in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s';
+      showResult(r, t('originLive'));
+      $('status').textContent = (r.ok ? t('done') : t('error')) + t('inT') + ((performance.now() - t0) / 1000).toFixed(1) + ' s';
       if (r.ok) markSeen(l.id);
     } catch (e) {
-      $('status').textContent = 'Runner non raggiungibile: ' + e.message;
+      $('status').textContent = t('unreach') + e.message;
     } finally { clearInterval(tick); busy = false; }
     return;
   }
   const n = norm(code);
-  if (n === norm(l.starter)) {
-    showResult(l.outStarter, l.solution === l.starter ? 'output reale, precompilato' : 'codice di partenza · precompilato');
-    $('status').textContent = l.outStarter.ok ? 'Elaborazione riuscita' : 'Elaborazione fallita (atteso: leggi la console)';
+  if (n === norm(x.starter)) {
+    showResult(o.starter, x.solution === x.starter ? t('originReal') : t('originStarter'));
+    $('status').textContent = o.starter.ok ? t('okElab') : t('failElab');
     markSeen(l.id);
-  } else if (n === norm(l.solution)) {
-    showResult(l.outSolution, 'soluzione · precompilato');
-    $('status').textContent = 'Elaborazione riuscita';
+  } else if (n === norm(x.solution)) {
+    showResult(o.solution, t('originSol'));
+    $('status').textContent = t('okElab');
     markSeen(l.id);
   } else {
-    showResult({ notice:
-      '<p><b>Hai modificato il codice.</b> Questa pagina non può compilare Scala: mostra solo l’output reale del codice di partenza e della soluzione.</p>' +
-      '<p>Per compilare il tuo codice avvia il runner locale (pulsante in alto a destra). Intanto puoi confrontare il tuo lavoro con il Verilog della soluzione.</p>' +
-      '<p><button class="run" id="showSolOut">Mostra l’output della soluzione</button></p>' }, 'codice modificato');
-    $('status').textContent = 'Serve il runner locale per il codice modificato';
+    showResult({ notice: t('modified') }, t('originMod'));
+    $('status').textContent = t('needRunner');
     const b = document.getElementById('showSolOut');
-    if (b) b.onclick = () => { showResult(l.outSolution, 'soluzione · precompilato (non il tuo codice)'); };
+    if (b) b.onclick = () => { showResult(o.solution, t('originSolOther')); };
   }
 }
 
@@ -370,11 +454,11 @@ $('fileSel').onchange = () => { if (current && current.files) viewer.setValue(cu
 $('tabV').onclick = () => setTab('v');
 $('tabC').onclick = () => setTab('c');
 $('runBtn').onclick = run;
-$('resetBtn').onclick = () => { const l = L[idx]; editor.setValue(l.starter); store.del('code:' + l.id); $('status').textContent = 'Codice di partenza ripristinato'; };
-$('solBtn').onclick = () => { const l = L[idx]; editor.setValue(l.solution); $('status').textContent = 'Soluzione caricata nell’editor (Reimposta per tornare indietro)'; };
+$('resetBtn').onclick = () => { const l = L[idx]; editor.setValue(lt(l).starter); store.del('code:' + l.id); $('status').textContent = t('statusReset'); };
+$('solBtn').onclick = () => { const l = L[idx]; editor.setValue(lt(l).solution); $('status').textContent = t('statusSol'); };
 $('copyBtn').onclick = async () => {
-  try { await navigator.clipboard.writeText(editor.getValue()); $('status').textContent = 'Codice copiato'; }
-  catch (e) { editor.focus(); editor.execCommand('selectAll'); $('status').textContent = 'Copia non permessa: codice selezionato, usa Ctrl+C'; }
+  try { await navigator.clipboard.writeText(editor.getValue()); $('status').textContent = t('copied'); }
+  catch (e) { editor.focus(); editor.execCommand('selectAll'); $('status').textContent = t('copyFail'); }
 };
 $('prev').onclick = () => go(idx - 1);
 $('next').onclick = () => go(idx + 1);
@@ -400,23 +484,51 @@ function route(){
 
 function setMode(){
   $('pill').classList.toggle('on', live);
-  $('modeLabel').textContent = live ? 'Runner locale' : 'Output precompilati';
+  $('modeLabel').textContent = live ? t('modeLive') : t('modePre');
   $('runnerState').innerHTML = live
-    ? '<b>Runner locale attivo</b> (' + esc(liveInfo) + '): <i>Esegui</i> compila il codice dell’editor sul tuo computer.'
-    : '<b>Ora sei in modalità precompilata.</b>';
+    ? '<b>' + esc(t('liveOn')) + '</b> (' + esc(liveInfo) + ')' + t('liveOnTail')
+    : t('preOn');
 }
+
+function applyStatic(){
+  document.documentElement.lang = lang;
+  document.querySelectorAll('[data-i]').forEach(e => { e.textContent = t(e.dataset.i); });
+  document.querySelectorAll('[data-ih]').forEach(e => { e.innerHTML = t(e.dataset.ih); });
+  $('tocBtn').setAttribute('aria-label', t('idx_aria')); $('toc').setAttribute('aria-label', t('idx_aria'));
+  $('prev').textContent = t('prev'); $('next').textContent = t('next');
+  $('runBtn').textContent = t('run'); $('runBtn').title = 'Ctrl+Enter';
+  $('resetBtn').textContent = t('reset'); $('solBtn').textContent = t('solution'); $('copyBtn').textContent = t('copy');
+  $('rt').textContent = t('rt'); $('runnerBody').innerHTML = t('runnerBody');
+  $('langSel').value = lang;
+  document.title = lang === 'zh' ? 'SpinalHDL 之旅' : lang === 'it' ? 'Tour di SpinalHDL' : 'A Tour of SpinalHDL';
+  setMode();
+}
+
+$('langSel').onchange = () => {
+  const l = L[idx];
+  const wasStock = l && norm(editor.getValue()) === norm(lt(l).starter);
+  const wasSol = l && !wasStock && norm(editor.getValue()) === norm(lt(l).solution);
+  lang = $('langSel').value; store.set('lang', lang);
+  applyStatic();
+  show(idx, true);
+  if (l) {
+    const x = lt(l);
+    if (wasStock) editor.setValue(x.starter); else if (wasSol) editor.setValue(x.solution);
+  }
+};
 
 async function probe(){
   try {
     const r = await fetch('api/health', { headers: { 'X-Spinal-Tour': '1' } });
-    if (r.ok) { const j = await r.json(); if (j && j.tour === 'spinal') { live = true; liveInfo = 'SpinalHDL ' + j.spinal + (j.verilator ? ', Verilator presente' : ', Verilator assente'); } }
+    if (r.ok) { const j = await r.json(); if (j && j.tour === 'spinal') { live = true; liveInfo = 'SpinalHDL ' + j.spinal + (j.verilator ? t('verOn') : t('verOff')); } }
   } catch (e) {}
   setMode();
 }
 
 const startId = location.hash.slice(1) || store.get('last');
 const start = Math.max(0, L.findIndex(l => l.id === startId));
-setMode();
+{ const q = new URLSearchParams(location.search).get('lang'); if (q && I18N[q]) { lang = q; store.set('lang', q); } }
+applyStatic();
 show(start);
 probe();
 }

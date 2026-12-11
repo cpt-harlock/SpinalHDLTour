@@ -1,6 +1,8 @@
 # Tour di SpinalHDL
 
-Un tour interattivo di [SpinalHDL](https://github.com/SpinalHDL/SpinalHDL) in stile *A Tour of Go*, in italiano:
+An interactive tour of [SpinalHDL](https://github.com/SpinalHDL/SpinalHDL) in the style of *A Tour of Go*, in English (default), Italian and Chinese (language selector in the header; `?lang=it|en|zh` also works).
+
+Un tour interattivo di SpinalHDL in stile *A Tour of Go* (italiano, inglese, cinese):
 31 lezioni con teoria, esercizio, editor Scala e Verilog generato. Ogni codice di partenza e ogni soluzione
 è stato compilato con SpinalHDL v1.15.0 (Scala 2.12.18) e, per le simulazioni, Verilator 5.020; gli output
 mostrati sono quelli veri.
@@ -16,7 +18,8 @@ mostrati sono quelli veri.
 
 | Percorso | Contenuto |
 |---|---|
-| `lessons/*.lessons` | sorgente delle lezioni (testo Markdown, task, starter, soluzione) |
+| `lessons/*.lessons` | sorgente delle lezioni in italiano (testo Markdown, task, starter, soluzione) |
+| `i18n/en`, `i18n/zh` | traduzioni: stesso formato, con titolo, sezione, `@@theory`, `@@task` e `@@replace` (righe `testo italiano ::: traduzione` applicate al codice, per commenti e stringhe); `{{code:N}}` richiama l'N-esimo blocco di codice del testo italiano, `{{scheme:x}}` gli schemi SVG di `tools/gen_schemes.py` |
 | `build_lessons.py` | compila starter e soluzioni, cattura Verilog e console, genera `web/lessons.js` |
 | `web/` | la pagina (`index.html`, `lessons.js` generato, CodeMirror in `vendor/`) |
 | `runner/` | server locale (`tour_server.py`) che compila il codice dell'editor |
@@ -25,7 +28,7 @@ mostrati sono quelli veri.
 ## Aggiungere o modificare una lezione
 
 Le lezioni sono in `lessons/NN-nome.lessons`, separate da `@@@@ lesson`, con intestazioni `@@ id/title/section/kind/docs/guide`
-e blocchi `@@theory`, `@@task`, `@@starter`, `@@solution`. Poi:
+e blocchi `@@theory`, `@@task`, `@@starter`, `@@solution`. Dopo aver modificato una lezione italiana, aggiorna la stessa lezione (stesso `id`) in `i18n/en` e `i18n/zh`. Poi:
 
 ```sh
 python3 build_lessons.py            # tutte (usa .cache/: ricompila solo il codice cambiato)

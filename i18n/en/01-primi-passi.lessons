@@ -1,0 +1,213 @@
+@@@@ lesson
+@@ id: benvenuto
+@@ title: Welcome
+@@ section: Getting started
+@@theory
+This is a tour of **SpinalHDL** modelled on *A Tour of Go*: every page has the explanation and the exercise on the left, an editor with code you can modify on the right, and below it the output: the **generated Verilog** and the elaboration **console**.
+
+SpinalHDL is a Scala library. Your Scala program **runs only once**, at *elaboration* time: it builds an in-memory graph of hardware (signals, registers, muxes), SpinalHDL checks it (widths, latches, clock-domain crossings, combinational loops) and writes it out as Verilog, SystemVerilog or VHDL.
+
+The mental model to keep in mind at all times:
+
+- **Scala is the generator**: `if`, `for`, functions and classes run during elaboration and decide *which* hardware exists.
+- **SpinalHDL types are the hardware**: `Bool`, `UInt`, `Reg`, `when` describe wires and flip-flops that will exist in the chip.
+
+This is not HLS: you still describe every register and every mux yourself, cycle by cycle. The generated Verilog has no overhead compared to hand-written code.
+
+In the code on the right:
+
+- `Component` corresponds to a Verilog `module`;
+- ports live in a `Bundle` conventionally called `io`, and become `io_a`, `io_b`, `io_y`;
+- `SpinalVerilog(...)` elaborates the component and writes `AndGate.v`.
+
+**How to use the tour.** *Run* (or `Ctrl+Enter`) compiles the code. In the published version the output is precompiled: you see the real Verilog of the starter code and of the solution. With the **local runner** (instructions in the *Runner* menu) you compile *your own* code on your computer. The code you write stays saved in this browser.
+@@task
+Run the code as it is and look at the Verilog. Then, if you have the local runner, try changing `&` to `|` or `^` and run again: notice that only the `assign` changes.
+
+@@@@ lesson
+@@ id: componenti-e-io
+@@ title: Components and ports
+@@ section: Getting started
+@@replace
+// TODO: sostituisci le costanti con la logica corretta ::: // TODO: replace the constants with the correct logic
+@@theory
+A component is a Scala class that extends `Component`. Everything you declare in its body becomes hardware *inside* that module.
+
+Ports are declared with `in` and `out` inside a `Bundle`:
+
+{{code:1}}
+
+A few rules that SpinalHDL checks for you:
+
+- every `out` must be **driven** (otherwise: *NO DRIVER ON*);
+- an `in` cannot be assigned from inside the component;
+- the Verilog name comes from the Scala name: `io.ready` → `io_ready`. If the bundle is called something else, the prefix changes.
+
+Combinational assignment is written `:=` (*destination := source*). It is the equivalent of a Verilog `assign`, but we will see that it can also be used inside conditional blocks.
+
+Using `case class` instead of `class` is a common habit: no `new`, and the module name stays clean.
+@@task
+Complete a **half adder**: `sum` is the XOR of the two inputs, `carry` their AND. The logic operators on `Bool` are `&`, `|`, `^`, `!` (negation).
+
+@@@@ lesson
+@@ id: tipi-base
+@@ title: Basic types: Bool, Bits, UInt, SInt
+@@ section: Getting started
+@@theory
+The four types you will use all the time:
+
+| Type | Meaning | Declaration | Constant |
+|---|---|---|---|
+| `Bool` | one bit | `Bool()` | `True`, `False` |
+| `Bits` | vector without arithmetic | `Bits(8 bits)` | `B"8'xA5"`, `B(5, 8 bits)` |
+| `UInt` | unsigned integer | `UInt(8 bits)` | `U(200, 8 bits)`, `U"8'd200"` |
+| `SInt` | signed integer (two's complement) | `SInt(8 bits)` | `S(-3, 8 bits)` |
+
+Always distinguish a **declaration** (a signal of a given width) from a **literal** (a constant with a value). `8 bits` is a Scala `Int` turned into a width: it is fixed at elaboration time.
+
+SpinalHDL is strict about widths: assigning a `UInt(8 bits)` to a `UInt(16 bits)` gives *WIDTH MISMATCH*. Conversions are explicit:
+
+- `x.resize(16)` (or `x.resized`, which takes the width from the destination): for `UInt` it extends with zeros, for `SInt` it replicates the sign;
+- `x.asUInt`, `x.asSInt`, `x.asBits`: reinterpret the bits, same width;
+- `x(3 downto 0)` extracts a range, `x.msb` / `x.lsb` the most/least significant bit.
+
+`Bits` has no `+`: if you need arithmetic, convert to `UInt` or `SInt` first. This is deliberate and makes your intentions visible.
+@@task
+The component receives a byte `raw`. Produce:
+
+- `zext`: `raw` interpreted as an unsigned number and extended to 16 bits;
+- `sext`: `raw` interpreted as signed and extended to 16 bits;
+- `lowNibble`: the 4 least significant bits, as `Bits`.
+
+Then compare how the two extensions look in the Verilog.
+
+@@@@ lesson
+@@ id: operatori
+@@ title: Operators and widths
+@@ section: Getting started
+@@replace
+// in alternativa: io.word.subdivideIn(8 bits).reverse.asBits() ::: // alternatively: io.word.subdivideIn(8 bits).reverse.asBits()
+// 9 bit ::: // 9 bits
+@@theory
+Arithmetic operators have precise width rules, and this is where SpinalHDL differs most from Verilog, where excess bits silently disappear.
+
+| Operator | Result |
+|---|---|
+| `a + b`, `a - b` | width `max(wa, wb)`, the carry is lost |
+| `a +^ b`, `a -^ b` | width `max(wa, wb) + 1`, the carry is kept |
+| `a +\| b` | addition with **saturation** at the maximum representable value |
+| `a * b` | width `wa + wb` |
+| `a << n` (n a Scala integer) | width `wa + n` |
+| `a \|<< n` | shift that **keeps** the width |
+| `a ## b` | concatenation, `a` in the upper part, result is `Bits` |
+
+Comparisons (`===`, `=/=`, `<`, `>=`…) return `Bool`. Note the triple equals: `==` is the *Scala* equality between objects, not hardware.
+
+Another frequent utility: `x.subdivideIn(4 bits)` splits a vector into a `Vec` of 4-bit pieces, and `.reverse` reverses their order. It is the most readable way to do a *byte swap*.
+@@task
+Two jobs in one component:
+
+1. `sum` (8 bits) and `carry` (1 bit) must be the result of `a + b`, without losing the carry. Hint: `+^` and then `msb`.
+2. `swapped` must be `word` with its two bytes swapped (e.g. `0x12AB` → `0xAB12`). Use `##` or `subdivideIn`.
+
+@@@@ lesson
+@@ id: assegnazioni
+@@ title: The last assignment wins
+@@ section: Getting started
+@@replace
+// TODO: un for da 0 a 7 con un when ::: // TODO: a for from 0 to 7 with a when
+// i più alti vengono dopo → vincono ::: // higher ones come later → they win
+// sovrascrive il default quando cond è vera ::: // overrides the default when cond is true
+// valore di default ::: // default value
+@@theory
+In SpinalHDL **statements are not sequential as in software**: they describe hardware that all exists at the same time. There is, however, an ordering rule that makes the code very expressive: if the same signal is assigned several times, **the last valid assignment wins**, exactly as in a Verilog `always @(*)`.
+
+{{code:1}}
+
+This becomes a mux: `y = cond ? 42 : 0`.
+
+Combined with a Scala `for`, it lets you build priorities without writing chains of `if` by hand:
+
+{{code:2}}
+
+The `for` runs during elaboration and "unrolls" four `when`s: in the Verilog you will see four cascaded muxes, not a loop.
+
+The assignment operators:
+
+- `:=` standard assignment;
+- `\=` "variable-style" assignment: the value is visible immediately to the following statements (rarely useful, e.g. for incremental computations);
+- `<>` automatically connects two interfaces based on direction (we will see it with hierarchies).
+@@task
+Write an 8-input **priority encoder**: `index` is the position of the **most significant** bit set in `req`, and `valid` tells whether at least one bit is set. If `req` is zero, `index` must be 0.
+
+Use a default value and a Scala `for`: thanks to the last-assignment rule, the iteration order decides the priority.
+
+@@@@ lesson
+@@ id: when-mux
+@@ title: when, Mux and the ? operator
+@@ section: Getting started
+@@replace
+@@theory
+`when` is the `if` of hardware. The condition is a **hardware** `Bool`, evaluated at every instant in the circuit:
+
+{{code:1}}
+
+Be careful not to confuse it with the Scala `if`: `if (width > 8)` is evaluated *once*, during elaboration, and decides whether to generate a piece of hardware or not. `when(x > 8)` generates a mux.
+
+For simple selections there are two compact forms:
+
+- `Mux(cond, ifTrue, ifFalse)`;
+- `cond ? ifTrue | ifFalse`: same meaning, syntax closer to Verilog's `?:`.
+
+Inside a `when` you can assign several signals and nest other `when`s; every signal assigned only in some branches must have a default (we will see this two lessons from now, with *latches*).
+@@task
+Implement a **saturator**: `y` is `x` limited to the range `[lo, hi]`. If `x < lo` the output is `lo`, if `x > hi` the output is `hi`, otherwise `x`. Use `when/elsewhen/otherwise`.
+
+Then, as an exercise, also compute `isClipped` (true when `x` is outside the range) with the `? |` operator or with `Mux`, even though a plain OR would be enough here.
+
+@@@@ lesson
+@@ id: switch
+@@ title: switch: a small ALU
+@@ section: Getting started
+@@replace
+// TODO: switch su io.op ::: // TODO: switch on io.op
+// più valori nello stesso ramo ::: // several values in the same branch
+@@theory
+When you select based on the value of a signal, `switch` is more readable than a chain of `when`s and produces a Verilog `case`:
+
+{{code:1}}
+
+Two useful checks: if an `is` is unreachable (duplicate value) you get an *UNREACHABLE IS STATEMENT* error; if all possible values are covered, `default` is not needed.
+
+`is` accepts literals, Scala integers and, as we will see, values of `SpinalEnum` enumerations. It is often convenient to name opcodes with Scala constants:
+
+{{code:2}}
+@@task
+An 8-bit ALU with a 2-bit `op`:
+
+| op | operation |
+|---|---|
+| 0 | `a + b` |
+| 1 | `a - b` |
+| 2 | `a & b` |
+| 3 | `a \| b` |
+
+Add the `zero` output, true when the result is 0. Logic operations on `UInt` work directly.
+
+@@@@ lesson
+@@ id: latch
+@@ title: Latches: when SpinalHDL says no
+@@ section: Getting started
+@@theory
+A combinational signal assigned **only in some branches** of a `when` should "remember" the previous value in the other cases. In Verilog this silently produces a *latch*, almost always a bug. SpinalHDL instead stops with a **LATCH DETECTED** error and tells you the signal and the line.
+
+This is one of the reasons people like SpinalHDL: many errors that you discover in Verilog during synthesis (or worse, on hardware) show up here during elaboration. Other checks of the same kind:
+
+- *COMBINATORIAL LOOP*: a signal depends on itself without a register in between;
+- *NO DRIVER ON*: an output or a signal that is read is never assigned;
+- *ASSIGNMENT OVERLAP*: an assignment is completely covered by a later one and therefore useless;
+- *WIDTH MISMATCH*: different widths without an explicit conversion.
+
+The cure for a latch is to give a **default value** before the `when` (the last-assignment rule does the rest), or to cover all branches with `otherwise`.
+@@task
+Run the starter code and read the error in the console: it points to `io_y` and the line. Fix it by adding a default, so that `y` is `0` when `en` is false.

@@ -19,7 +19,7 @@ def parse(path):
         cur = None
         for line in chunk.split("\n"):
             m = re.match(r"^@@ (\w+): (.*)$", line)
-            s = re.match(r"^@@(theory|task|starter|solution)\s*$", line)
+            s = re.match(r"^@@(theory|task|starter|solution|replace)\s*$", line)
             if m and cur is None:
                 k, v = m.group(1), m.group(2).strip()
                 if k == "docs":
@@ -75,7 +75,9 @@ def compile_code(code):
     h = hashlib.sha1(code.encode()).hexdigest()[:16]
     cf = os.path.join(CACHE, h + ".json")
     if os.path.exists(cf):
-        return json.load(open(cf))
+        r = json.load(open(cf))
+        r["files"] = {k.replace(" (simulazione)", " (sim)"): v for k, v in r["files"].items()}
+        return r
     wd = os.path.join("/tmp/tourbuild", h)
     shutil.rmtree(wd, ignore_errors=True)
     os.makedirs(wd + "/src")
@@ -88,55 +90,127 @@ def compile_code(code):
         files[os.path.basename(f)] = open(f).read()
     if not files:
         for f in sorted(glob.glob(wd + "/simWorkspace/tmp/job_*/*.v")):
-            files[os.path.basename(f) + " (simulazione)"] = open(f).read()
+            files[os.path.basename(f) + " (sim)"] = open(f).read()
     for f in sorted(glob.glob(wd + "/*.bin")):
-        files[os.path.basename(f)] = "(file di inizializzazione memoria, %d byte)" % os.path.getsize(f)
+        files[os.path.basename(f)] = "(memory initialisation file, %d bytes)" % os.path.getsize(f)
     res = {"ok": p.returncode == 0, "console": console, "files": files}
     json.dump(res, open(cf, "w"))
     return res
 
+LANGS = ["en", "it", "zh"]          # en is the default shown by the page
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+
+FENCE = re.compile(r"```[a-zA-Z]*\n.*?```", re.S)
+
+def load_translations():
+    tr = {}
+    for lang in ("en", "zh"):
+        d = {}
+        for f in sorted(glob.glob(os.path.join(ROOT, "i18n", lang, "*.lessons"))):
+            for L in parse(f):
+                d[L["id"]] = L
+        tr[lang] = d
+    return tr
+
+def parse_replace(txt):
+    pairs = []
+    for line in (txt or "").split("\n"):
+        if " ::: " in line:
+            a, b = line.split(" ::: ", 1)
+            pairs.append((a.strip(), b.strip()))
+    return pairs
+
+def apply_replace(text, pairs):
+    for a, b in sorted(pairs, key=lambda p: -len(p[0])):
+        text = text.replace(a, b)
+    return text
+
+def fill(text, fences, pairs, lang, schemes):
+    """Expand {{code:N}} (the N-th fenced block of the Italian source) and {{scheme:x}}."""
+    text = re.sub(r"\{\{code:(\d+)\}\}", lambda m: apply_replace(fences[int(m.group(1)) - 1], pairs), text)
+    text = re.sub(r"\{\{scheme:(\w+)\}\}", lambda m: schemes[m.group(1)], text)
+    return text
+
 def main():
+    import gen_schemes
     only = sys.argv[1:]
     lessons = []
     for f in sorted(glob.glob(os.path.join(ROOT, "lessons", "*.lessons"))):
         lessons += parse(f)
-    jobs = []
+    tr = load_translations()
+    scheme_html = {lang: gen_schemes.schemes(lang) for lang in LANGS}
+    # per-language code
     for L in lessons:
         if "solution" not in L: L["solution"] = L["starter"]
-        jobs.append((L, "starter"));
-        if L["solution"] != L["starter"]: jobs.append((L, "solution"))
+        L["lang"] = {}
+        for lang in LANGS:
+            t = None if lang == "it" else tr[lang].get(L["id"])
+            if lang != "it" and t is None:
+                print(f"WARN missing {lang} translation: {L['id']}")
+            pairs = parse_replace(t.get("replace")) if t else []
+            L["lang"][lang] = {
+                "pairs": pairs, "t": t,
+                "starter": apply_replace(L["starter"], pairs),
+                "solution": apply_replace(L["solution"], pairs),
+            }
+    jobs = []
+    for L in lessons:
+        for lang in LANGS:
+            g = L["lang"][lang]
+            jobs.append((L, lang, "starter"))
+            if g["solution"] != g["starter"]: jobs.append((L, lang, "solution"))
     with ThreadPoolExecutor(max_workers=int(os.environ.get("J", "4"))) as ex:
         futs = {}
-        for L, k in jobs:
+        for L, lang, k in jobs:
             if only and L["id"] not in only: continue
-            futs[(L["id"], k)] = (L, k, ex.submit(compile_code, L[k]))
-        for key, (L, k, fu) in futs.items():
+            futs[(L["id"], lang, k)] = (L, lang, k, ex.submit(compile_code, L["lang"][lang][k]))
+        for key, (L, lang, k, fu) in futs.items():
             r = fu.result()
-            L["out_" + k] = r
-            status = "ok " if r["ok"] else "ERR"
-            print(f"{status} {L['id']:28s} {k:8s} files={list(r['files'])}")
-            if k == "solution" or L["solution"] == L["starter"]:
-                if not r["ok"]:
+            L["lang"][lang]["out_" + k] = r
+            if lang == "en" or not r["ok"] and k == "solution" and L["lang"][lang][k] != L["lang"]["en"][k]:
+                status = "ok " if r["ok"] else "ERR"
+                print(f"{status} {L['id']:28s} {lang} {k:8s} files={list(r['files'])}")
+            if k == "solution" or L["lang"][lang]["solution"] == L["lang"][lang]["starter"]:
+                if not r["ok"] and lang != "en":
+                    print("ERR-LANG", lang, L["id"], k)
+                if not r["ok"] and L["lang"][lang]["solution"] == L["lang"][lang]["starter"] or (not r["ok"] and k == "solution"):
                     print(r["console"][-2500:])
     md = markdown.Markdown(extensions=["fenced_code", "tables", "md_in_html"])
     data = []
     for L in lessons:
         if only and L["id"] not in only: continue
-        o_st = dict(L.get("out_starter")); o_st["console"] = drop_first_pass(o_st["console"])
-        o_so = dict(L.get("out_solution", o_st)); o_so["console"] = drop_first_pass(o_so["console"])
-        data.append({
-            "id": L["id"], "title": L["title"], "section": L["section"], "kind": L["kind"],
-            "docs": L["docs"], "guide": L.get("guide", ""),
-            "theory": md.reset().convert(L.get("theory", "")).replace("\\|", "|"),
-            "task": md.reset().convert(L.get("task", "")).replace("\\|", "|"),
-            "starter": L["starter"], "solution": L["solution"],
-            "outStarter": o_st, "outSolution": o_so,
-        })
+        fences_t = FENCE.findall(L.get("theory", ""))
+        fences_k = FENCE.findall(L.get("task", ""))
+        entry = {"id": L["id"], "kind": L["kind"], "docs": L["docs"], "guide": L.get("guide", ""), "tr": {}, "out": {}}
+        for lang in LANGS:
+            g = L["lang"][lang]; t = g["t"]
+            if lang == "it" or t is None:
+                th, tk, title, section = L.get("theory", ""), L.get("task", ""), L["title"], L["section"]
+                pairs = g["pairs"]
+            else:
+                th, tk, title, section = t.get("theory", ""), t.get("task", ""), t["title"], t["section"]
+                pairs = g["pairs"]
+            th = fill(th, fences_t, pairs, lang, scheme_html[lang])
+            tk = fill(tk, fences_k, pairs, lang, scheme_html[lang])
+            entry["tr"][lang] = {
+                "title": title, "section": section,
+                "theory": md.reset().convert(th).replace("\\|", "|"),
+                "task": md.reset().convert(tk).replace("\\|", "|"),
+                "starter": g["starter"], "solution": g["solution"],
+            }
+            o_st = dict(g["out_starter"]); o_st["console"] = drop_first_pass(o_st["console"])
+            o_so = dict(g.get("out_solution", g["out_starter"])); o_so["console"] = drop_first_pass(o_so["console"])
+            entry["out"][lang] = {"starter": o_st, "solution": o_so}
+        # keep the file small: drop outputs identical to the English ones
+        for lang in ("it", "zh"):
+            if json.dumps(entry["out"][lang], sort_keys=True) == json.dumps(entry["out"]["en"], sort_keys=True):
+                del entry["out"][lang]
+        data.append(entry)
     if not only:
         os.makedirs(os.path.join(ROOT, "web"), exist_ok=True)
         with open(os.path.join(ROOT, "web", "lessons.js"), "w") as f:
             f.write("window.TOUR_LESSONS = " + json.dumps(data, ensure_ascii=False) + ";\n")
-        print(f"wrote {len(data)} lessons")
+        print(f"wrote {len(data)} lessons, languages: {', '.join(LANGS)}")
 
 if __name__ == "__main__":
     main()

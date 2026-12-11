@@ -1,0 +1,121 @@
+@@@@ lesson
+@@ id: registri
+@@ title: Registers
+@@ section: Sequential logic
+@@replace
+// SENZA reset, nonostante lo 0 ::: // WITHOUT reset, despite the 0
+// con reset (stessa cosa di a) ::: // with reset (same as a)
+// con reset ::: // with reset
+// TODO: aggiorna cnt ::: // TODO: update cnt
+// ultima assegnazione: ha la priorità ::: // last assignment: it has priority
+@@theory
+In SpinalHDL you do not write `always @(posedge clk)` blocks: you declare **registers** and assign them with `:=` like any other signal. Clock and reset come from the current *clock domain* (for now the default one: ports `clk` and `reset`).
+
+The main constructors:
+
+| Code | Meaning |
+|---|---|
+| `Reg(UInt(8 bits))` | register without reset |
+| `Reg(UInt(8 bits)) init(0)` | register with a reset value |
+| `RegInit(U(0, 8 bits))` | same as above, compact form |
+| `RegNext(x)` | `x` delayed by one cycle |
+| `RegNextWhen(x, cond)` | samples `x` only when `cond` is true |
+
+**Careful: the reset value is given only with `init` or `RegInit`.** `Reg(U(0, 8 bits))` is *not* a register with reset to 0: the `0` is only used to copy the type and width, and in the Verilog the `always` ends up **without** a reset branch. Compare:
+
+{{code:1}}
+
+Another exception: in a clock domain with `resetKind = BOOT` there is no reset signal, so even `init` only produces an `initial` in the Verilog (the value at FPGA power-up), not an `if(reset)`.
+
+Reading a register gives its **current** value (the flip-flop output); assigning it defines the value **at the next edge**. If you do not assign it in a cycle, it keeps its value: for registers this is the expected behaviour, not a latch.
+
+That is why `when(io.en) { cnt := cnt + 1 }` is already a complete counter with enable: in the Verilog you will see an `always @(posedge clk or posedge reset)` with the reset branch and the update branch.
+
+Scala helps here too: `log2Up(n)` computes the number of bits needed to count up to `n - 1`, and can be used as a width.
+@@task
+A **modulo-N counter**, with `N` a Scala parameter of the component:
+
+- it counts from 0 to `N - 1` and then goes back to 0, but only when `en` is high;
+- `clear` resets it to zero with priority over `en`;
+- `wrap` is high in the cycle in which the counter equals `N - 1` and is enabled (the cycle in which it restarts).
+
+The width must be `log2Up(N)` bits. Think about which `when` to put last to give `clear` the priority.
+
+@@@@ lesson
+@@ id: clock-domain
+@@ title: Clock domains
+@@ section: Sequential logic
+@@replace
+// ASYNC (default), SYNC, BOOT ::: // ASYNC (default), SYNC, BOOT
+// HIGH (default) o LOW ::: // HIGH (default) or LOW
+// TODO: ClockDomainConfig + ClockDomain + ClockingArea ::: // TODO: ClockDomainConfig + ClockDomain + ClockingArea
+@@theory
+A `ClockDomain` groups a clock, a reset (optional), a clock enable (optional) and a **configuration**:
+
+{{code:1}}
+
+Registers declared inside a `ClockingArea` use that domain:
+
+{{code:2}}
+
+Outside the areas, the component's default domain applies. The top level's one is configured with `SpinalConfig(defaultConfigForClockDomains = ...)`: for example many FPGA projects use synchronous active-high reset, ASICs often asynchronous active-low.
+
+Note the name prefix: register `r` inside `val area` becomes `area_r` in the Verilog. `Area`s are also the main way to give structure (and readable names) to a large component.
+
+**BOOT** reset is special: it does not generate a reset signal, but an initial value at FPGA configuration time (`initial` / `reg x = val`). Useful when you have no external reset.
+@@task
+The component already has a counter in the default domain. Add a **second 8-bit counter**, driven by `clk2` with a **synchronous, active-low** reset `rst2n`, and expose it on `count2`.
+
+In the Verilog you should see two `always` blocks: one `@(posedge clk or posedge reset)` and one `@(posedge io_clk2)` with the reset test inside.
+
+@@@@ lesson
+@@ id: fronti
+@@ title: Edges and delays
+@@ section: Sequential logic
+@@theory
+Many library functions create registers for you. On a `Bool`:
+
+- `x.rise()` is true for one cycle when `x` goes from 0 to 1 (`x && !RegNext(x)`);
+- `x.fall()` is the falling edge, `x.edge()` both;
+- `x.rise(False)` also fixes the reset value of the internal register, avoiding a false edge when leaving reset.
+
+For generic delays:
+
+- `Delay(x, 3)` delays by 3 cycles;
+- `History(x, 4)` returns a `Vec` with the last 4 values;
+- `BufferCC(x)` synchronises a signal coming from another domain (we will see it in the next lesson).
+
+An input coming from a button **must always** be synchronised before use, even if it is "slow": it is asynchronous with respect to the clock, and without a synchroniser the first flip-flop that samples it can go metastable.
+@@task
+Count how many times a button is pressed:
+
+1. synchronise `button` with `BufferCC`;
+2. detect the rising edge of the synchronised signal (with initial value `False`);
+3. increment `presses` (8 bits, reset to 0) on every edge;
+4. also expose `pulse`, the edge signal, useful for debugging.
+
+@@@@ lesson
+@@ id: cdc
+@@ title: Crossing clock domains
+@@ section: Sequential logic
+@@replace
+// attraversamento non sincronizzato! ::: // unsynchronised crossing!
+@@theory
+If a register in domain B reads a register in domain A directly, SpinalHDL stops with **CLOCK CROSSING VIOLATION**: it is one of the most valuable checks of the language, because an unsynchronised crossing is a bug you almost never see in simulation.
+
+The tools to cross correctly:
+
+| What you need to pass | Tool |
+|---|---|
+| a slow bit or a level | `BufferCC(x)` (2 flip-flops, marked as a crossing) |
+| a pulse | toggle in domain A, `BufferCC` + edge detection in domain B |
+| a rare multi-bit value | handshake, or `PulseCCByToggle` / `StreamCCByToggle` |
+| a data stream | `StreamFifoCC` (asynchronous FIFO with Gray-coded pointers) |
+
+Never synchronise a multi-bit bus with one `BufferCC` per bit: the bits can arrive in different cycles and the value read may be one that never existed.
+
+If you know that two domains are actually synchronous (same clock, known phase) you can say so with `cdA.setSynchronousWith(cdB)`, and the check does not fire.
+@@task
+The `fast` domain generates a `tick` pulse every 4 cycles; the `slow` domain wants to count them. The starter code reads `tick` directly: run it and read the error.
+
+Fix it with a **pulse synchroniser**: in the `fast` domain toggle a register `toggle` on every `tick`; in the `slow` domain synchronise it with `BufferCC` and count when the synchronised value **changes** (`edge`). It works if the pulses are more than a few slow-domain cycles apart.

@@ -1,0 +1,202 @@
+@@@@ lesson
+@@ id: stream
+@@ title: Flow and Stream
+@@ section: Interfaces
+@@theory
+Two standard library interfaces, used everywhere (CPUs, buses, DMA, NICs):
+
+- `Flow[T]`: `valid` + `payload`. The producer decides, the consumer cannot stop it.
+- `Stream[T]`: `valid` + `ready` + `payload`, the same handshake as AXI-Stream.
+
+The rules of a `Stream`, worth learning by heart:
+
+1. a transfer happens in the cycle where `valid && ready` (in SpinalHDL: `stream.fire`);
+2. when `valid` is high and `ready` is low (`isStall`), the producer must **hold** `valid` and `payload` stable;
+3. `valid` must not depend combinationally on `ready` (while `ready` may depend on `valid`).
+
+Directions with `master` and `slave`: `master Stream(...)` is a data output (valid and payload go out, ready comes in), `slave Stream(...)` is the opposite.
+
+Connections:
+
+- `out << in` connects two streams (`in` drives `out`), `in >> out` is the same the other way round;
+- `in.map(x => f(x))` creates a new stream with the transformed payload (combinational logic);
+- `in.translateWith(newPayload)` does the same starting from an already computed signal.
+@@task
+A stage that receives 8-bit numbers and produces their 16-bit **square**, respecting the handshake. `map` and `<<` are enough.
+
+Then add a counter `transfers` (16 bits) that increments on every **output** transfer, using `fire`.
+
+@@@@ lesson
+@@ id: stream-pipeline
+@@ title: Pipelines, FIFOs and filters on Stream
+@@ section: Interfaces
+@@theory
+The strength of `Stream` is that transformations **compose**, each respecting the handshake:
+
+| Function | Effect |
+|---|---|
+| `s.m2sPipe()` (or `s.stage()`) | registers `valid` and `payload`: cuts the forward combinational path |
+| `s.s2mPipe()` | registers `ready` (skid buffer): cuts the backward path |
+| `s.halfPipe()` | registers everything, but halves the throughput |
+| `s.queue(n)` | inserts a `StreamFifo` of depth `n` |
+| `s.throwWhen(c)` | discards the transfers for which `c` is true |
+| `s.haltWhen(c)` | blocks the flow while `c` is true |
+
+A chain like `io.in.throwWhen(...).queue(8).m2sPipe()` produces, in a few characters, a filter, a FIFO and an output register, all correct.
+
+Note that `s2mPipe` alone is already a *skid buffer*, and `s2mPipe().m2sPipe()` cuts both paths without losing throughput: it is the standard way to break the timing on a valid/ready interface. In your work on NICs and accelerators this is exactly the kind of block you would otherwise write (and get wrong) by hand.
+
+<details markdown="1">
+<summary>What do m2sPipe, s2mPipe and halfPipe really "register"? (with cycle-by-cycle simulations)</summary>
+
+A `Stream` has two directions of signals: **forward** `valid` and `payload` (master → slave), **backward** `ready` (slave → master). Without registers they cross the stage combinationally, and in a chain of stages the paths add up and limit the clock frequency. "Registering" a signal means making it come out of a flip-flop: it costs one cycle on that signal, but the combinational path is cut there.
+
+The following tables come from a real simulation (SpinalHDL 1.15.0 + Verilator). The upstream producer always has data ready (A, B, C…); the downstream consumer has `ready=0` in cycles 2, 3 and 4.
+
+How to read them: the columns follow the two paths of the stage. On the left is **ready (←)**, which goes backwards: first `rdy` of the **output port** (master), driven by the consumer, then `rdy` of the **input port** (slave), driven by the stage, which is its consequence. On the right is the **data (→)**, which goes forwards: the `data` offered by the producer at the input, then `vld` and `data` emitted by the stage at the output (`-` = no valid data). The input `valid` is omitted because the producer always has a word ready. A word has **entered** when `rdy=1` at the input, and has **left** when `vld=1` and `rdy=1` at the output.
+
+**`m2sPipe()`: registers `valid` and `payload`.** Latency 1, full throughput. `ready` stays combinational, but if the register is empty (bubble) the stage declares `ready` anyway.
+
+{{scheme:m2s}}
+
+*Simplified diagram.* The two FFs (orange) sit on the forward path: `valid` and `payload` come out one cycle late. `ready` stays combinational, but the OR forces it to 1 when the register is empty (bubble), and the same `ready` acts as enable for the FFs.
+
+```
+   |  ready (←)  |  data (→)
+ t | out.  in.   | in.   out. out.
+   | rdy   rdy   | data  vld  data
+ 0 |    1     1   |  A    0   -
+ 1 |    1     1   |  B    1   A
+ 2 |    0     0   |  C    1   B
+ 3 |    0     0   |  C    1   B
+ 4 |    0     0   |  C    1   B
+ 5 |    1     1   |  C    1   B
+ 6 |    1     1   |  D    1   C
+ 7 |    1     1   |  E    1   D
+ 8 |    1     1   |  F    1   E
+ 9 |    1     1   |  G    1   F
+10 |    1     1   |  H    1   G
+11 |    1     1   |  I    1   H
+```
+
+**`s2mPipe()`: registers `ready`.** Latency 0 (`valid`/`payload` pass through a mux), full throughput. In cycle 2 the downstream stalls but upstream still sees `ready=1` (it is registered, hence one cycle late) and hands over C: the word ends up in the backup register and `ready` drops only in cycle 3. No word is lost.
+
+{{scheme:s2m}}
+
+*Simplified diagram.* The FF on the `ready` path makes the input see the stop one cycle late. As long as there is no stall the mux lets `payload` through directly; at the first stall the incoming word is captured in the data FF (the skid), the mux switches to the saved one and `valid` stays high thanks to the OR.
+
+```
+   |  ready (←)  |  data (→)
+ t | out.  in.   | in.   out. out.
+   | rdy   rdy   | data  vld  data
+ 0 |    1     1   |  A    1   A
+ 1 |    1     1   |  B    1   B
+ 2 |    0     1   |  C    1   C
+ 3 |    0     0   |  D    1   C
+ 4 |    0     0   |  D    1   C
+ 5 |    1     0   |  D    1   C
+ 6 |    1     1   |  D    1   D
+ 7 |    1     1   |  E    1   E
+ 8 |    1     1   |  F    1   F
+ 9 |    1     1   |  G    1   G
+10 |    1     1   |  H    1   H
+11 |    1     1   |  I    1   I
+```
+
+**`halfPipe()`: registers everything, but has a single slot.** It accepts a new word only when the previous one has left (`ready = !rValid`), so at most one word every 2 cycles: in the 12-cycle window only 5 come out, against 8-9 for the others.
+
+{{scheme:half}}
+
+*Simplified diagram.* A single slot: the `valid` FF fills when a word enters and empties only when it leaves. `ready` towards the input is the negation of "slot full", so until the word has left no other one enters: at most one word every 2 cycles.
+
+```
+   |  ready (←)  |  data (→)
+ t | out.  in.   | in.   out. out.
+   | rdy   rdy   | data  vld  data
+ 0 |    1     1   |  A    0   -
+ 1 |    1     0   |  B    1   A
+ 2 |    0     1   |  B    0   -
+ 3 |    0     0   |  C    1   B
+ 4 |    0     0   |  C    1   B
+ 5 |    1     0   |  C    1   B
+ 6 |    1     1   |  C    0   -
+ 7 |    1     0   |  D    1   C
+ 8 |    1     1   |  D    0   -
+ 9 |    1     0   |  E    1   D
+10 |    1     1   |  E    0   -
+11 |    1     0   |  F    1   E
+```
+
+**`s2mPipe().m2sPipe()`: cuts both paths with full throughput** (8 words in 12 cycles, like `m2sPipe` alone), at the price of roughly twice the registers.
+
+{{scheme:combo}}
+
+*Simplified diagram.* Two blocks in series: `s2mPipe` registers `ready`, `m2sPipe` registers `valid` and `payload`. Both paths have a register in the middle and the throughput stays full.
+
+```
+   |  ready (←)  |  data (→)
+ t | out.  in.   | in.   out. out.
+   | rdy   rdy   | data  vld  data
+ 0 |    1     1   |  A    0   -
+ 1 |    1     1   |  B    1   A
+ 2 |    0     1   |  C    1   B
+ 3 |    0     0   |  D    1   B
+ 4 |    0     0   |  D    1   B
+ 5 |    1     0   |  D    1   B
+ 6 |    1     1   |  D    1   C
+ 7 |    1     1   |  E    1   D
+ 8 |    1     1   |  F    1   E
+ 9 |    1     1   |  G    1   F
+10 |    1     1   |  H    1   G
+11 |    1     1   |  I    1   H
+```
+
+| | cuts | latency | throughput | flip-flops (N-bit payload) |
+|---|---|---|---|---|
+| `m2sPipe` | valid + payload | 1 | full | N + 1 |
+| `s2mPipe` | ready | 0 | full | N + 1 |
+| `halfPipe` | everything | 1 | **half** | N + 2 |
+| `s2mPipe().m2sPipe()` | everything | 1 | full | about 2N + 2 |
+
+</details>
+
+<details markdown="1">
+<summary>What is a skid buffer?</summary>
+
+If `ready` is registered, when the downstream says "stop" the upstream cannot stop at the same instant: for one cycle it keeps pushing a word that nobody is accepting any more. This word is the "skid" (the slide of a vehicle that brakes and does not stop immediately). The **skid buffer** is an extra place that catches it instead of losing it; it is emptied as soon as the downstream restarts.
+
+In `s2mPipe` the extra place is `rData`, `rValidN` says whether it is occupied, and the mux chooses whether to emit the word live or the saved one. The result is a `ready` that comes out of a flip-flop, no data loss and full throughput, for `N + 1` flip-flops and a mux. It is the block to use whenever a `ready` crosses too much logic.
+
+</details>
+
+Functions look at the payload *of the stream they are applied to*: inside `throwWhen` you can use `s.payload`.
+@@task
+Compose a pipeline on a stream of `UInt(8 bits)`:
+
+1. discard the **odd** values (`payload.lsb`);
+2. add an 8-entry FIFO;
+3. add an output register with `m2sPipe`.
+
+Also expose `occupancy`, the number of elements in the FIFO. To get it you must instantiate `StreamFifo` explicitly instead of using `queue`: `val fifo = StreamFifo(UInt(8 bits), 8)`, then `fifo.io.push`, `fifo.io.pop`, `fifo.io.occupancy`.
+
+@@@@ lesson
+@@ id: master-slave
+@@ title: Your own interfaces: IMasterSlave
+@@ section: Interfaces
+@@theory
+`Stream` is not magic: it is a `Bundle` that implements the `IMasterSlave` trait. You can define your own interfaces in the same way, declaring in the `asMaster()` method the direction of the signals **from the master's point of view**:
+
+{{code:1}}
+
+From here on `master(SimpleBus(...))` and `slave(SimpleBus(...))` work as for streams, and `a <> b` connects everything respecting the directions.
+
+A detail to watch: `Stream` is itself a `Bundle` (with `IMasterSlave`) whose fields are `valid`, `ready` and `payload`. An interface such as `SimpleBus`, however, does not *inherit* from `Stream`: it **contains** it as a field (composition). The functions and handshake rules (`fire`, `m2sPipe`…) therefore apply to the individual fields, for example `bus.cmd.fire`, not to `bus` as a whole. It is the same architecture as the VexiiRiscv buses and the library's (`Bmb`, `Axi4`, `Tilelink` are all built this way).
+@@task
+Complete a **memory slave** for the `SimpleBus` bus:
+
+- the command has `write`, `address`, `data`;
+- writes update a `Mem(Bits(32 bits), 256)`;
+- reads answer **one cycle later** on `rsp` (valid + data), with `readSync`;
+- the slave is always ready (`cmd.ready := True`).
+
+Hint: `rsp.valid := RegNext(cmd.fire && !cmd.write) init(False)` and `readSync(cmd.address, enable = cmd.fire && !cmd.write)`.

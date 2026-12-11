@@ -1,0 +1,83 @@
+@@@@ lesson
+@@ id: sottocomponenti
+@@ title: Sub-components
+@@ section: Hierarchy and generation
+@@replace
+// TODO: collega gli stadi ::: // TODO: connect the stages
+@@theory
+Instantiating a sub-component means creating a Scala object: `val fa = FullAdder()`. Its ports are reached as fields: `fa.io.a := ...`.
+
+The hierarchy rules, checked at elaboration:
+
+- from the parent you can **read** the child's outputs and **drive** its inputs;
+- you cannot read a child's internal signals, nor drive its outputs (*HIERARCHY VIOLATION*);
+- a child's input must always be driven.
+
+Since a component is an object, you can create as many as you like with Scala collections:
+
+{{code:1}}
+
+and connect them in a chain with `zip`, `sliding` or a simple index. In the Verilog every instance becomes an instantiated module whose name derives from the variable (`stages_0`, `stages_1`…).
+
+When two interfaces have the same names and compatible directions, `a <> b` connects them in one go: we will use it with `Stream`.
+@@task
+Build a **ripple-carry adder** of `width` bits using `width` instances of `FullAdder` (already provided). The input carry `cin` enters the first stage; each stage's carry goes to the next; `cout` is the last one's carry.
+
+Hint: keep a Scala `var carry: Bool = io.cin` and update it in the `for`: it is a *Scala* variable that points at a different wire each time.
+
+@@@@ lesson
+@@ id: parametri
+@@ title: Parameters and configurations
+@@ section: Hierarchy and generation
+@@replace
+// TODO: catena di registri ::: // TODO: chain of registers
+// TODO: require ::: // TODO: require
+// null se false ::: // null if false
+@@theory
+In Verilog parametrisation goes through `parameter` and `generate`. In SpinalHDL parameters are **ordinary Scala arguments**, and the generated Verilog already has all values resolved: for every combination of parameters you get a dedicated module.
+
+When parameters multiply, they are gathered in a configuration `case class`, the style used in all large projects (VexiiRiscv included):
+
+{{code:1}}
+
+Advantages: default values, derived methods, `require` checks that fail **at elaboration** with a clear message, and the ability to pass just one thing to sub-components.
+
+Optional hardware is done with a Scala `if` or with `generate`-like constructs:
+
+{{code:2}}
+
+Remember the distinction: `if (cfg.withCount)` decides whether the circuit *exists*, `when(...)` decides what the circuit does.
+@@task
+A configurable **delay line**: `DelayConfig(width, depth, withTap)`.
+
+- `dout` is `din` delayed by `depth` cycles (chain of `depth` registers);
+- if `withTap` is true there is also the `tap` output, the value in the middle of the chain (`depth / 2` cycles);
+- `require(depth >= 2)`.
+
+Build the chain with a `Vec` of registers and a `for`. The library already offers `Delay` and `History`, but write it by hand here.
+
+@@@@ lesson
+@@ id: scala-generatore
+@@ title: Scala as a generator
+@@ section: Hierarchy and generation
+@@replace
+// TODO: caso base e passo ricorsivo ::: // TODO: base case and recursive step
+// nel Verilog: decode_isLoad, decode_isStore ::: // in the Verilog: decode_isLoad, decode_isStore
+@@theory
+This is the real difference from Verilog and VHDL. A **Scala function that returns hardware** is a reusable generator: every time you call it, it instantiates new hardware at the point where you call it.
+
+{{code:1}}
+
+Functions can be **recursive**: the recursion runs during elaboration and "unrolls" into a tree structure. They can take functions as arguments (as `reduceBalancedTree` does), create registers, return `Bundle`s.
+
+To group logic and give clear names use `Area`s:
+
+{{code:2}}
+
+This is exactly how VexiiRiscv is written: lots of functions and areas, few components. The generated Verilog comes out flat, but with names that reflect the Scala structure.
+
+In the rest of the tour you will find many ready-made functions in `spinal.lib`: `CountOne`, `OHToUInt`, `LeastSignificantBitSet`, `Delay`, `BufferCC`… it is worth browsing the *Utils* page of the documentation.
+@@task
+Write a **recursive** function `popcount(b: Bits): UInt` that counts the set bits by splitting the vector in half and adding the two results with `+^` (so the width grows by one bit per level). Base case: a single bit, which becomes a 1-bit `UInt`.
+
+Use it for the `ones` output, and compare with the library's `CountOne` on the `onesLib` output. Look at the tree shape in the Verilog.

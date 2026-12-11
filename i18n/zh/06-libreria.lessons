@@ -1,0 +1,80 @@
+@@@@ lesson
+@@ id: counter-timeout
+@@ title: Counter 与 Timeout：LED 闪烁
+@@ section: 标准库
+@@replace
+// TODO: Timeout + Counter ::: // TODO: Timeout + Counter
+// conta 0..9 ::: // 计数 0..9
+// conta cicli ::: // 计周期数
+// t è un Bool: vero dopo N cicli ::: // t 是一个 Bool：N 个周期后为真
+// valore attuale ::: // 当前值
+// vero nel ciclo in cui torna a 0 ::: // 在回到 0 的那个周期为真
+@@theory
+FPGA 的“hello world”是让 LED 闪烁，而库里有两个模块能让它只需一行：
+
+{{code:1}}
+
+`CounterFreeRun(n)` 会自己一直递增。
+
+{{code:2}}
+
+周期数是根据频率**在 Scala 中**计算的：ULX3S 的晶振是 25 MHz，所以半秒就是 12 500 000 个周期。你也可以写 `Timeout(500 ms)`：SpinalHDL 会用时钟域声明的频率（`ClockDomain.current.frequency`）进行换算，该频率通过 `SpinalConfig(defaultClockDomainFrequency = FixedFrequency(25 MHz))` 设置。
+
+驱动 LED 时始终使用可参数化的值：在仿真中你希望数到 10，而不是数到 1200 万。
+@@task
+为 25 MHz 开发板上的 8 个 LED 做一个闪烁器：
+
+- `leds(0)` 每 `halfPeriod` 个周期翻转一次（使用 `Timeout`）；
+- 其余 7 个 LED 显示一个计数器，每当 LED 0 翻转时它就前进一次（一个带 `increment()` 的 7 位 `Counter`）。
+
+参数 `halfPeriod` 在 `Main` 中根据频率和期望的周期计算得出。
+
+@@@@ lesson
+@@ id: fsm
+@@ title: 状态机：UART 发送器
+@@ section: 标准库
+@@replace
+// TODO: start, data, stop ::: // TODO: start、data、stop
+@@theory
+`spinal.lib.fsm` 库会替你写好状态枚举、状态寄存器和 `switch`：
+
+{{code:1}}
+
+- `whenIsActive` 是在状态处于活动的每个周期都会执行的逻辑；
+- `onEntry` / `onExit` 在状态转换的那个周期执行；
+- `fsm.isActive(state)` 给出一个可以在外部使用的 `Bool`；
+- 还有 `StateDelay`（等待 N 个周期的状态）和嵌套状态机。
+
+8N1 的 UART 发送器是最合适的例子，而且你的 SoC 控制台确实会用到它：起始位为 0，8 个数据位**先发最低位（LSB first）**，停止位为 1，每一位持续 `clockHz / baud` 个周期。数据通过一个 `Stream` 到达：只有处于 `idle` 状态时才接受一个字节。
+@@task
+补全发送器。你已经有波特率 *tick* 发生器（`tick` 每 `divider` 个周期为 1 一个周期，并可通过 `restart` 重新对齐）。状态有 `idle`、`start`、`data`、`stop`：
+
+- `idle`：`txd` 为高；当一个字节到达（`fire`）时，把它保存到 `shifter`，重新对齐波特率并进入 `start`；
+- `start`：`txd` 为低；`tick` 到来时进入 `data`，并令 `bitIndex := 0`；
+- `data`：`txd := shifter(bitIndex)`；`tick` 到来时 `bitIndex` 加一，发完第八位后进入 `stop`；
+- `stop`：`txd` 为高；`tick` 到来时回到 `idle`。
+
+`io.input.ready` 仅在 `idle` 时为真。
+
+@@@@ lesson
+@@ id: blackbox
+@@ title: BlackBox：使用现有的 Verilog
+@@ section: 标准库
+@@replace
+// diventa un parameter Verilog ::: // 变成 Verilog 的 parameter
+// nome del modulo da istanziare ::: // 要实例化的模块名
+// porte senza "io_" ::: // 端口没有 "io_" 前缀
+@@theory
+迟早你会需要用到不是用 SpinalHDL 写的模块：厂商的 PLL、I/O 原语、现有的 Verilog IP。`BlackBox` 只描述模块的**接口**；SpinalHDL 在生成的 Verilog 中实例化它，而并不知道它的内容。
+
+{{code:1}}
+
+有用的工具：
+
+- `mapClockDomain(clock = io.clk, reset = io.rst)` 自动把当前时钟域连接到 blackbox 的端口；
+- `addRTLPath("rtl/my_module.v")` 把源文件加入仿真和综合所用的列表；
+- `setBlackBoxName` / `setDefinitionName` 用来调整名称。
+
+示例中，一个通用的 PLL 产生更快的时钟和一个 `locked` 信号；设计的其余部分运行在新的时钟域中，在 PLL 锁定之前一直处于复位状态。这是任何 ULX3S 顶层的起始方案（那里真实的原语是 `EHXPLLL`，参数由 `ecppll` 计算）。
+@@task
+这是一个示例：运行它，看看 blackbox 在 Verilog 中是什么样子——带有它的 `parameter`，端口没有前缀。还要注意由 `!locked` 构成的派生时钟域的复位。

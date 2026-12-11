@@ -1,0 +1,75 @@
+@@@@ lesson
+@@ id: apb-periferica
+@@ title: APB3 上的外设
+@@ section: 迈向 SoC
+@@replace
+// TODO: pulsanti, contatore, azzeramento ::: // TODO: 按钮、计数器、清零
+// azione su scrittura ::: // 写入时触发的动作
+// pilota un segnale esistente ::: // 驱动一个已有的信号
+// registro in sola lettura ::: // 只读寄存器
+@@theory
+在 SoC 中，CPU 通过内存映射的寄存器与外设通信。手写地址译码既乏味又容易出错；在 SpinalHDL 中使用 **BusSlaveFactory**，它会为任何受支持的总线（APB3、AXI4-Lite、Wishbone、BMB、TileLink……）生成逻辑：
+
+{{code:1}}
+
+每次调用都会向寄存器映射中添加一项；工厂在组件展开结束时生成逻辑。使用 `bitOffset` 可以把多个字段放进同一个 32 位寄存器。
+
+APB3 是 AMBA 家族中最简单的总线：两阶段事务（先 `PSEL` 再 `PENABLE`），没有突发传输，非常适合 GPIO、UART 和定时器等慢速外设。在 SpinalHDL 的 SoC 中（Briey、Murax，以及与 VexRiscv/VexiiRiscv 一起使用的外设）正是这样使用的，位于主总线的桥后面。
+
+如果你还需要自动生成寄存器映射的文档（C 头文件、HTML），有一个更强大的替代方案：指南中提到的 **RegIf**（`BusInterface`）。
+@@task
+一个 32 位的“LED 与按钮”外设：
+
+| 偏移 | 访问 | 内容 |
+|---|---|---|
+| `0x00` | R/W | LED（8 位），复位为 0 |
+| `0x04` | R | 按钮（4 位），用 `BufferCC` **同步** |
+| `0x08` | R | 32 位自由运行计数器 |
+| `0x0C` | W | 任何写操作都会清零计数器 |
+
+LED 寄存器已经有了；添加其余三个。
+
+@@@@ lesson
+@@ id: mini-soc
+@@ title: 一个迷你 SoC：APB 译码器
+@@ section: 迈向 SoC
+@@replace
+// TODO: Apb3Decoder ::: // TODO: Apb3Decoder
+@@theory
+有多个外设时需要一个**译码器**：它从 master（CPU 或桥）接收总线，并根据地址激活正确的外设。
+
+{{code:1}}
+
+`SizeMapping(base, size)` 描述一个地址窗口。每个外设只能看到相对于自己窗口的**相对**地址，因此外设的 `addressWidth` 比主总线小（译码器会用 `assert` 检查这一点）。
+
+这就是 Murax（VexRiscv 的小型参考 SoC）的结构：CPU → 桥 → `Apb3Decoder` → GPIO、UART、定时器。在你基于 ULX3S 或 Artix 的 SoC 中，“CPU”部分将是 VexiiRiscv，而外设部分的写法与此完全一样。
+
+外设可以是你自己写的（像上一课那样），也可以来自库：`Apb3Gpio`、`Apb3UartCtrl`、定时器、SPI 和 I²C 控制器在 `spinal.lib` 中都已提供。
+@@task
+顶层暴露一个 12 位地址的 APB3 总线。实例化**两个** `LedButtons` 外设（即上一课的那个，已包含在内），并用 `Apb3Decoder` 把它们映射到 `0x000` 和 `0x100`，各 256 字节。两个外设的 LED 拼接后输出到 `leds`（16 位），按钮则共用。
+
+@@@@ lesson
+@@ id: plugin
+@@ title: Plugin 与 Fiber：VexiiRiscv 的风格
+@@ section: 迈向 SoC
+@@replace
+// TODO: StepWhen(n) ::: // TODO: StepWhen(n)
+// TODO: altri plugin ::: // TODO: 其他 plugin
+// aspetta che tutti abbiano registrato ::: // 等待所有人都完成注册
+@@theory
+VexiiRiscv 不是一个带有许多参数的大组件：它是一个**宿主（host）**，往上添加**插件（plugin）**，每个插件贡献一块硬件（取指、译码器、ALU、MMU、缓存……）。添加一条指令或移除一个单元，就是在列表中添加或移除一个插件。
+
+机制位于 `spinal.lib.misc.plugin`：
+
+- `PluginHost`（通常在某个 `Component` 内）通过 `host.asHostOf(p1, p2, ...)` 收集插件；
+- 插件继承 `FiberPlugin`，并用 `host[OtherPlugin]` 找到其他插件；
+- 展开分**阶段**进行，由 *fiber*（展开协程）管理：`during setup { ... }` 最先运行，`during build new Area { ... }` 在其后运行，此时所有人都已完成 setup；
+- 通过**锁（lock）**，插件可以表示“先别构建你的硬件，我得先在你这里注册一些东西”：在 setup 中调用 `retain()`，完成后调用 `release()`。
+
+例如，每个执行单元插件就是这样在译码器生成逻辑之前，把自己的操作码注册到译码器中的。右边的代码以缩小的形式展示了这种模式：一个插件拥有一个寄存器，其他插件向它添加增量，拥有者插件只在所有人都表态之后才生成求和逻辑。
+
+在 Verilog 中你只会看到一个模块，其名称反映了各个插件（`CounterPlugin_logic_value`……）：插件是 Scala 的结构，而不是 RTL 层次。
+@@task
+`CounterPlugin` 在每个周期把 `increments` 中注册的所有增量相加，但要等到*持有*（用锁）它的插件都完成之后才进行。`StepBy` 插件注册了一个增量。
+
+向宿主添加**第二个** `StepBy(5)`，再添加一个新插件 `StepWhen(n)`，它**仅在**输入 `boost` 为高时才注册 `n` 的增量（提示：注册 `Mux(boost, U(n), U(0))`；`boost` 输入在插件的 build 区域内用 `in Bool()` 创建）。运行并在 Verilog 中检查求和是否包含所有贡献。

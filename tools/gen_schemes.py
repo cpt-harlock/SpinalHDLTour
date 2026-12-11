@@ -1,5 +1,17 @@
 """Genera gli schemi SVG semplificati per la lezione stream-pipeline."""
 W, H = 600, 200
+T = {
+ "it": dict(ing="ingresso (slave)", usc="uscita (master)", ffv="FF vuoto", en="enable", pieno="pieno?", sel="seleziona",
+            slot="slot pieno", svuota="svuota", s2m="taglia ready, latenza 0", m2s="taglia valid+payload, latenza 1",
+            fwd="dati in avanti: 1 ciclo di ritardo"),
+ "en": dict(ing="input (slave)", usc="output (master)", ffv="FF empty", en="enable", pieno="full?", sel="select",
+            slot="slot full", svuota="clear", s2m="cuts ready, latency 0", m2s="cuts valid+payload, latency 1",
+            fwd="forward data: 1 cycle of delay"),
+ "zh": dict(ing="输入端 (slave)", usc="输出端 (master)", ffv="FF 为空", en="使能", pieno="已满？", sel="选择",
+            slot="槽已满", svuota="清空", s2m="切断 ready，延迟 0", m2s="切断 valid+payload，延迟 1",
+            fwd="正向数据：延迟 1 个周期"),
+}
+LANG = "it"
 
 def svg(uid, body, h=H):
     return (f'<svg class="sch" viewBox="0 0 {W} {h}" role="img" xmlns="http://www.w3.org/2000/svg">'
@@ -29,8 +41,8 @@ def mux(x, y, w, h):
     return (f'<path class="g" d="M{x},{y} L{x+w},{y+10} L{x+w},{y+h-10} L{x},{y+h} z"/>'
             + text(x + w/2, y + h/2 + 4, "mux", "middle"))
 
-def frame(title_l="ingresso (slave)", title_r="uscita (master)"):
-    return (text(8, 14, title_l) + text(W - 8, 14, title_r, "end"))
+def frame():
+    return (text(8, 14, T[LANG]["ing"]) + text(W - 8, 14, T[LANG]["usc"], "end"))
 
 def m2s():
     b = frame()
@@ -44,9 +56,9 @@ def m2s():
     b += line(0, 0, 0, 0, pts=[(380, 164), (8, 164)], arrow=True)
     b += text(24, 156, "ready") + text(570, 156, "ready", "end")
     b += line(0, 0, 0, 0, cls="d", pts=[(340, 46), (340, 140), (400, 140), (400, 150)], arrow=False)
-    b += text(346, 134, "FF vuoto")
+    b += text(346, 134, T[LANG]["ffv"])
     b += line(0, 0, 0, 0, cls="d", pts=[(200, 164), (200, 126), (280, 126), (280, 124)], arrow=True)
-    b += text(204, 120, "enable")
+    b += text(204, 120, T[LANG]["en"])
     return svg("m2s", b)
 
 def s2m():
@@ -70,9 +82,9 @@ def s2m():
     b += line(0, 0, 0, 0, pts=[(250, 173), (8, 173)], arrow=True) + text(24, 166, "ready")
     # FF -> mux select, -> OR (via inversione)
     b += line(0, 0, 0, 0, cls="d", pts=[(280, 156), (280, 150), (350, 150), (350, 138)], arrow=True)
-    b += text(356, 152, "seleziona")
+    b += text(356, 152, T[LANG]["sel"])
     b += line(0, 0, 0, 0, cls="d", pts=[(300, 156), (300, 72), (400, 72), (400, 62)], arrow=True)
-    b += text(306, 66, "pieno?")
+    b += text(306, 66, T[LANG]["pieno"])
     return svg("s2m", b, 200)
 
 def half():
@@ -84,11 +96,11 @@ def half():
     # ready: from valid FF through NOT
     b += gate(200, 150, 50, 28, "NOT")
     b += line(0, 0, 0, 0, cls="d", pts=[(360, 46), (360, 164), (252, 164)], arrow=True)
-    b += text(366, 134, "slot pieno")
+    b += text(366, 134, T[LANG]["slot"])
     b += line(0, 0, 0, 0, pts=[(200, 164), (8, 164)], arrow=True) + text(24, 156, "ready")
     b += text(592, 164, "ready (non usato dallo stadio verso l'ingresso)", "end", "n") if False else ""
     b += line(0, 0, 0, 0, cls="d", pts=[(592, 156), (325, 156), (325, 56), (312, 56)], arrow=True)
-    b += text(570, 148, "ready", "end") + text(331, 80, "svuota")
+    b += text(570, 148, "ready", "end") + text(331, 80, T[LANG]["svuota"])
     return svg("half", b)
 
 def combo():
@@ -97,17 +109,23 @@ def combo():
         s = f'<rect class="g" x="{x}" y="40" width="200" height="110" rx="6"/>'
         s += text(x + 100, 64, label, "middle", "b") + text(x + 100, 84, sub, "middle", "n")
         return s
-    b += block(70, "s2mPipe", "taglia ready, latenza 0")
-    b += block(330, "m2sPipe", "taglia valid+payload, latenza 1")
+    b += block(70, "s2mPipe", T[LANG]["s2m"])
+    b += block(330, "m2sPipe", T[LANG]["m2s"])
     b += line(8, 100, 70, 100, arrow=True) + line(270, 100, 330, 100, arrow=True) + line(530, 100, 592, 100, arrow=True)
     b += text(14, 92, "valid") + text(14, 118, "payload")
     b += line(70, 134, 8, 134, arrow=True) + line(330, 134, 270, 134, arrow=True) + line(592, 134, 530, 134, arrow=True)
     b += text(14, 148, "ready")
-    b += text(300, 176, "dati in avanti: 1 ciclo di ritardo", "middle", "n")
+    b += text(300, 176, T[LANG]["fwd"], "middle", "n")
     return svg("combo", b, 190)
 
-SCHEMES = [m2s(), s2m(), half(), combo()]
+def schemes(lang):
+    global LANG
+    LANG = lang
+    return {"m2s": m2s(), "s2m": s2m(), "half": half(), "combo": combo()}
+
+SCHEMES = None
 
 if __name__ == "__main__":
-    for i, s in enumerate(SCHEMES):
+    import sys
+    for i, (k, s) in enumerate(schemes(sys.argv[1] if len(sys.argv) > 1 else "it").items()):
         open(f"/tmp/sch{i}.svg", "w").write(s)

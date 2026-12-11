@@ -1,0 +1,94 @@
+@@@@ lesson
+@@ id: sim-base
+@@ title: 用 SpinalSim 仿真
+@@ section: 仿真
+@@replace
+println("test parziale ok") ::: println("partial test ok")
+s"ciclo $cycle: value= ::: s"cycle $cycle: value=
+s"ciclo $cycle: wrap errato" ::: s"cycle $cycle: wrong wrap"
+"clear non ha azzerato il contatore" ::: "clear did not reset the counter"
+s"ok: 25 cicli verificati, $wraps wrap, clear funzionante" ::: s"ok: 25 cycles checked, $wraps wraps, clear works"
+// TODO: ripeti per 25 cicli e controlla anche wrap ::: // TODO: 重复 25 个周期，同时检查 wrap
+// aspetta 5 fronti ::: // 等待 5 个时钟沿
+// dopo waitSampling leggiamo i valori campionati dal fronte ::: // waitSampling 之后，读到的是时钟沿处采样到的值
+// genera clock e reset ::: // 生成时钟和复位
+// il fronte ha applicato l'incremento ::: // 这个时钟沿已经应用了递增
+// leggi un'uscita ::: // 读取一个输出
+// scrivi un ingresso ::: // 写入一个输入
+// valore che il contatore ha prima di ogni fronte ::: // 每个时钟沿之前计数器的值
+@@theory
+SpinalSim 用 **Scala** 编写测试平台（testbench），而设计在真正的仿真器中运行（默认是 Verilator；也支持 Icarus、GHDL、VCS、XSim）。不需要 Verilog 测试平台：你可以用整个 Scala 来生成激励和参考模型。
+
+基本框架：
+
+{{code:1}}
+
+- `#=` 从测试平台给信号赋值；`.toInt`、`.toBoolean`、`.toBigInt` 用于读取；
+- `waitSampling()`、`waitRisingEdge()`、`sleep(t)` 让时间前进；
+- `fork { ... }` 创建一个并行的仿真线程，`join` 等待它结束；
+- `withWave` 保存波形（`simWorkspace/<Dut>/test.vcd`，可用 GTKWave 或 Surfer 打开）；
+- `assert` 失败会停止仿真，并给出时刻和信息。
+
+本教程的**本地运行器**在安装了 Verilator 的情况下也能运行仿真。在这个发布的页面上，你看到的是用 Verilator 5.020 得到的真实仿真输出。
+
+一个开始时容易让人困惑的细节：在 `waitSampling()` 之后，你读到的是被时钟沿**采样**到的值，也就是寄存器更新*之前*的值。这与电路中另一个触发器看到的情形相同。所以，如果计数器原来是 3，这个时钟沿把它变成 4，那么在 `waitSampling()` 之后你读到的仍然是 3；要到下一个时钟沿才会看到 4。参考模型必须考虑到这一点（本课的参考答案展示了做法）。
+@@task
+*寄存器*一课中的模 N 计数器已经包含在内。写一个测试，要求：
+
+1. 使能计数，并在 25 个周期内检查 `value` 是否符合模型 `(周期 % 10)`；
+2. 检查 `wrap` 是否**恰好**在模型等于 9 时为高；
+3. 把 `clear` 拉高一个周期，并检查计数器是否回到 0。
+
+最后打印一行汇总。初始代码已经对一个周期做了第 1 项：请扩展它。
+
+@@@@ lesson
+@@ id: sim-stream
+@@ title: 测试 Stream：driver、monitor、scoreboard
+@@ section: 仿真
+@@replace
+s"inviati $sent valori" ::: s"sent $sent values"
+s"ok: inviati $sent valori, $expected pari ricevuti in ordine" ::: s"ok: sent $sent values, $expected even ones received in order"
+// TODO: StreamReadyRandomizer e StreamMonitor ::: // TODO: StreamReadyRandomizer 和 StreamMonitor
+// TODO: pushRef se pari ::: // TODO: 如果是偶数就 pushRef
+@@theory
+对于带握手的接口，逐周期手写 `valid` 和 `ready` 既冗长又脆弱。`spinal.lib.sim` 提供了三个构件：
+
+- `StreamDriver(stream, cd) { payload => ...; true }`：驱动*输入*侧。每次传输时调用你的函数，该函数填充 payload，并在有数据要发送时返回 `true`；
+- `StreamReadyRandomizer(stream, cd)`：在*输出*侧随机地拉高和拉低 `ready`，以制造停顿；
+- `StreamMonitor(stream, cd) { payload => ... }`：在每次 `fire` 时调用你的函数。
+
+还有一个比较器：
+
+- `ScoreboardInOrder[T]()`：用 `pushRef` 放入期望值（来自模型），用 `pushDut` 放入观测值；一旦出现第一个不匹配就立即报告，最后 `checkEmptiness()` 检查是否有遗漏。
+
+“随机 driver + Scala 模型 + monitor + scoreboard” 的方案与 UVM 验证相同，而代码行数只有十分之一。两侧都加入随机停顿，你就能发现直接测试找不到的握手 bug（数据丢失或重复）。
+
+driver 在两个数据之间还有随机延迟（`transactionDelay`），用来改变输入侧的压力。
+@@task
+*Stream 上的流水线、FIFO 与过滤器*一课中的过滤器已包含在内。补全测试：
+
+- driver 发送 200 个随机值，并且**对每个偶数值**，把它作为期望值放入 scoreboard（`pushRef`）；
+- 输出端的 monitor 把观测到的值放入 scoreboard（`pushDut`）；
+- 输出端的 `ready` 是随机的；
+- 最后等待 scoreboard 收齐所有数据，并调用 `checkEmptiness()`。
+
+@@@@ lesson
+@@ id: prossimi-passi
+@@ title: 接下来去哪里
+@@ section: 仿真
+@@replace
+// stop, dati, start ::: // stop、数据、start
+@@theory
+你已经见识了这门语言的核心：类型、组合与时序逻辑、时钟域、数据结构、层次结构、接口、标准库、总线、插件和仿真。右边的代码把许多部分组合在一起：一个小型顶层，它从 `Stream` 接收字节，放入 FIFO，再通过 UART 发送出去，并带一个活动指示 LED。它几乎就是一个可以直接用到开发板上的“回显（echo）”。
+
+要继续深入，按对你的 SoC 项目的有用程度排序：
+
+1. 我们写的**实用指南**（*SpinalHDL: A Practical Guide*）：关于 *Pipeline API*（`spinal.lib.misc.pipeline`）和 *Plugins and Fiber* 的章节，是通向 VexiiRiscv 代码的直接桥梁。
+2. **VexiiRiscv 的代码**：从 `VexiiRiscv.scala` 和最小的插件（`IntAluPlugin`、`SrcPlugin`）入手，旁边放着本教程。
+3. **Murax / Briey**（在 VexRiscv 中）：带有 APB、UART、GPIO 的完整 SoC，可作为外设部分的范例。
+4. **形式验证**：SpinalHDL 可以为 SymbiYosys 生成属性（`FormalConfig`），对你 SoC 中的 FIFO 和仲裁器很有用。
+5. **更严肃的仿真**：`SimConfig.withFstWave`、在同一个已编译模型上运行多个测试、与固件 C 代码的联合仿真。
+
+当然还有：带着本地运行器回到各课，试着把东西弄坏。SpinalHDL 的错误信息是极好的老师。
+@@task
+运行这个示例。使用本地运行器，试着修改 FIFO 的深度或波特率，或者把 `UartTx` 替换成你在状态机一课中写的那个。

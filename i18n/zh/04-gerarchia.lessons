@@ -1,0 +1,83 @@
+@@@@ lesson
+@@ id: sottocomponenti
+@@ title: 子组件
+@@ section: 层次结构与代码生成
+@@replace
+// TODO: collega gli stadi ::: // TODO: 连接各级
+@@theory
+实例化子组件就是创建一个 Scala 对象：`val fa = FullAdder()`。它的端口像字段一样访问：`fa.io.a := ...`。
+
+在展开时检查的层次规则：
+
+- 在父组件中，你可以**读取**子组件的输出并**驱动**它的输入；
+- 不能读取子组件的内部信号，也不能驱动它的输出（*HIERARCHY VIOLATION*）；
+- 子组件的输入必须始终被驱动。
+
+因为组件就是对象，你可以用 Scala 集合随意创建任意多个：
+
+{{code:1}}
+
+并用 `zip`、`sliding` 或简单的索引把它们串成链。在 Verilog 中，每个实例都会成为一个被实例化的模块，名称来自变量名（`stages_0`、`stages_1`……）。
+
+当两个接口名称相同且方向兼容时，`a <> b` 一次就能把它们连接起来：我们会在 `Stream` 中用到它。
+@@task
+用 `width` 个 `FullAdder` 实例（已提供）构建一个 `width` 位的**行波进位加法器**。输入进位 `cin` 进入第一级；每一级的进位送入下一级；`cout` 是最后一级的进位。
+
+提示：用一个 Scala 的 `var carry: Bool = io.cin`，并在 `for` 中更新它：这是一个 *Scala* 变量，每次指向不同的连线。
+
+@@@@ lesson
+@@ id: parametri
+@@ title: 参数与配置
+@@ section: 层次结构与代码生成
+@@replace
+// TODO: catena di registri ::: // TODO: 寄存器链
+// TODO: require ::: // TODO: require
+// null se false ::: // 为 false 时是 null
+@@theory
+在 Verilog 中，参数化要靠 `parameter` 和 `generate`。在 SpinalHDL 中，参数就是**普通的 Scala 参数**，生成的 Verilog 里所有值都已确定：每种参数组合都会得到一个专用的模块。
+
+当参数变多时，会把它们收集到一个配置用的 `case class` 中，这是所有大型项目采用的风格（包括 VexiiRiscv）：
+
+{{code:1}}
+
+优点：有默认值、有派生方法、用 `require` 的检查会在**展开时**失败并给出清晰的信息，还能只向子组件传递一个对象。
+
+可选的硬件用 Scala 的 `if` 或类似 `generate` 的写法实现：
+
+{{code:2}}
+
+记住这个区别：`if (cfg.withCount)` 决定电路*是否存在*，`when(...)` 决定电路*做什么*。
+@@task
+一个可配置的**延迟线**：`DelayConfig(width, depth, withTap)`。
+
+- `dout` 是延迟了 `depth` 个周期的 `din`（由 `depth` 个寄存器组成的链）；
+- 如果 `withTap` 为真，还有一个输出 `tap`，即链中间的值（延迟 `depth / 2` 个周期）；
+- `require(depth >= 2)`。
+
+用一个寄存器的 `Vec` 和 `for` 构建这条链。库里已经有 `Delay` 和 `History`，但这里请手写。
+
+@@@@ lesson
+@@ id: scala-generatore
+@@ title: Scala 作为生成器
+@@ section: 层次结构与代码生成
+@@replace
+// TODO: caso base e passo ricorsivo ::: // TODO: 基本情形与递归步骤
+// nel Verilog: decode_isLoad, decode_isStore ::: // 在 Verilog 中：decode_isLoad、decode_isStore
+@@theory
+这是它与 Verilog 和 VHDL 的真正区别。**返回硬件的 Scala 函数**是一个可复用的生成器：每次调用它，都会在调用处实例化新的硬件。
+
+{{code:1}}
+
+函数可以是**递归**的：递归在展开期间运行，并“展开”成树状结构。函数可以接受函数作为参数（`reduceBalancedTree` 就是这样），可以创建寄存器，也可以返回 `Bundle`。
+
+要对逻辑分组并赋予清晰的名称，使用 `Area`：
+
+{{code:2}}
+
+VexiiRiscv 正是这样写成的：大量的函数和区域，很少的组件。生成的 Verilog 是扁平的，但名称反映了 Scala 的结构。
+
+在本教程的其余部分，你会在 `spinal.lib` 中找到许多现成的函数：`CountOne`、`OHToUInt`、`LeastSignificantBitSet`、`Delay`、`BufferCC`……值得浏览一下文档中的 *Utils* 页面。
+@@task
+写一个**递归**函数 `popcount(b: Bits): UInt`，它把向量一分为二，用 `+^` 把两部分的结果相加（这样每一层位宽增加一位），从而统计为 1 的位数。基本情形：只有一位，把它变成 1 位的 `UInt`。
+
+用它驱动输出 `ones`，并与库中的 `CountOne`（输出 `onesLib`）对比。在 Verilog 中观察树形结构。

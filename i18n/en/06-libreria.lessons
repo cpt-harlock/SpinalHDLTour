@@ -1,0 +1,80 @@
+@@@@ lesson
+@@ id: counter-timeout
+@@ title: Counter and Timeout: the blink
+@@ section: Library
+@@replace
+// TODO: Timeout + Counter ::: // TODO: Timeout + Counter
+// conta 0..9 ::: // counts 0..9
+// conta cicli ::: // counts cycles
+// t è un Bool: vero dopo N cicli ::: // t is a Bool: true after N cycles
+// valore attuale ::: // current value
+// vero nel ciclo in cui torna a 0 ::: // true in the cycle in which it returns to 0
+@@theory
+The FPGA "hello world" is blinking an LED, and the library has two building blocks that make it a single line:
+
+{{code:1}}
+
+`CounterFreeRun(n)` always increments on its own.
+
+{{code:2}}
+
+The number of cycles is computed **in Scala** from the frequency: the ULX3S has a 25 MHz oscillator, so half a second is 12,500,000 cycles. You can also write `Timeout(500 ms)`: SpinalHDL converts using the declared frequency of the clock domain (`ClockDomain.current.frequency`), which you set with `SpinalConfig(defaultClockDomainFrequency = FixedFrequency(25 MHz))`.
+
+For an LED always use parametric values: in simulation you will want to count to 10, not to 12 million.
+@@task
+A blinker for 8 LEDs on a 25 MHz board:
+
+- `leds(0)` toggles every `halfPeriod` cycles (use `Timeout`);
+- the other 7 LEDs show a counter that advances every time LED 0 toggles (a 7-bit `Counter` with `increment()`).
+
+The `halfPeriod` parameter is computed in `Main` from the frequency and the desired period.
+
+@@@@ lesson
+@@ id: fsm
+@@ title: State machines: UART TX
+@@ section: Library
+@@replace
+// TODO: start, data, stop ::: // TODO: start, data, stop
+@@theory
+The `spinal.lib.fsm` library writes the state enumeration, state register and `switch` for you:
+
+{{code:1}}
+
+- `whenIsActive` is the logic executed in every cycle in which the state is active;
+- `onEntry` / `onExit` are executed in the cycle of the transition;
+- `fsm.isActive(state)` gives a `Bool` usable outside;
+- there are also `StateDelay` (a state that waits N cycles) and nested FSMs.
+
+An 8N1 UART transmitter is the perfect example, and you will really need it for your SoC's console: start bit at 0, 8 data bits **LSB first**, stop bit at 1, each lasting `clockHz / baud` cycles. The data arrives on a `Stream`: you accept a byte only when you are in `idle`.
+@@task
+Complete the transmitter. You already have the baud *tick* generator (`tick` is 1 for one cycle every `divider` cycles, and realigns with `restart`). The states are `idle`, `start`, `data`, `stop`:
+
+- `idle`: `txd` high; when a byte arrives (`fire`), save it in `shifter`, realign the baud and go to `start`;
+- `start`: `txd` low; on `tick` go to `data` with `bitIndex := 0`;
+- `data`: `txd := shifter(bitIndex)`; on `tick` increment `bitIndex` and after the eighth bit go to `stop`;
+- `stop`: `txd` high; on `tick` go back to `idle`.
+
+`io.input.ready` is true only in `idle`.
+
+@@@@ lesson
+@@ id: blackbox
+@@ title: BlackBox: using existing Verilog
+@@ section: Library
+@@replace
+// diventa un parameter Verilog ::: // becomes a Verilog parameter
+// nome del modulo da istanziare ::: // name of the module to instantiate
+// porte senza "io_" ::: // ports without "io_"
+@@theory
+Sooner or later you will have to use a module that is not written in SpinalHDL: a vendor PLL, an I/O primitive, an existing Verilog IP. A `BlackBox` describes only the module's **interface**; SpinalHDL instantiates it in the generated Verilog without knowing its content.
+
+{{code:1}}
+
+Useful tools:
+
+- `mapClockDomain(clock = io.clk, reset = io.rst)` automatically connects the current clock domain to the blackbox's ports;
+- `addRTLPath("rtl/my_module.v")` adds the source file to the list for simulation and synthesis;
+- `setBlackBoxName` / `setDefinitionName` to adapt the names.
+
+In the example a generic PLL produces a faster clock and a `locked` signal; the rest of the design runs in the new domain, held in reset until the PLL is locked. It is the starting scheme of any ULX3S top level (there the real primitive is `EHXPLLL`, with parameters computed by `ecppll`).
+@@task
+It is an example: run it and look at how the blackbox appears in the Verilog, with its `parameter`s and without prefixes on the ports. Also note the reset of the derived domain, built from `!locked`.

@@ -1,0 +1,121 @@
+@@@@ lesson
+@@ id: registri
+@@ title: 寄存器
+@@ section: 时序逻辑
+@@replace
+// SENZA reset, nonostante lo 0 ::: // 没有复位，尽管写了 0
+// con reset (stessa cosa di a) ::: // 带复位（与 a 相同）
+// con reset ::: // 带复位
+// TODO: aggiorna cnt ::: // TODO: 更新 cnt
+// ultima assegnazione: ha la priorità ::: // 最后一次赋值：具有优先级
+@@theory
+在 SpinalHDL 中你不写 `always @(posedge clk)` 块：你声明**寄存器**，并像给其他信号赋值一样用 `:=` 给它们赋值。时钟和复位来自当前的*时钟域*（目前是默认时钟域：端口 `clk` 和 `reset`）。
+
+主要的构造方式：
+
+| 代码 | 含义 |
+|---|---|
+| `Reg(UInt(8 bits))` | 无复位的寄存器 |
+| `Reg(UInt(8 bits)) init(0)` | 带复位值的寄存器 |
+| `RegInit(U(0, 8 bits))` | 同上，紧凑写法 |
+| `RegNext(x)` | 延迟一个周期的 `x` |
+| `RegNextWhen(x, cond)` | 仅当 `cond` 为真时采样 `x` |
+
+**注意：复位值只能通过 `init` 或 `RegInit` 给出。** `Reg(U(0, 8 bits))` *不是*复位为 0 的寄存器：这里的 `0` 只是用来复制类型和位宽，在 Verilog 中该 `always` **没有**复位分支。对比一下：
+
+{{code:1}}
+
+另一个例外：在 `resetKind = BOOT` 的时钟域中没有复位信号，所以即使写了 `init`，Verilog 中也只会产生一个 `initial`（FPGA 上电时的值），而不是 `if(reset)`。
+
+读取寄存器得到的是它的**当前**值（触发器的输出）；给它赋值则定义**下一个时钟沿**的值。如果某个周期没有给它赋值，它就保持原值：对寄存器来说这是预期行为，而不是锁存器。
+
+所以 `when(io.en) { cnt := cnt + 1 }` 已经是一个带使能的完整计数器：在 Verilog 中你会看到一个 `always @(posedge clk or posedge reset)`，包含复位分支和更新分支。
+
+Scala 在这里也能帮上忙：`log2Up(n)` 计算数到 `n - 1` 所需的位数，可以直接用作位宽。
+@@task
+一个**模 N 计数器**，`N` 是组件的 Scala 参数：
+
+- 从 0 数到 `N - 1`，然后回到 0，但只在 `en` 为高时计数；
+- `clear` 将其清零，优先级高于 `en`；
+- `wrap` 在计数器等于 `N - 1` 且使能的那个周期（即它重新开始的那个周期）为高。
+
+位宽必须是 `log2Up(N)` 位。想一想应该把哪个 `when` 放在最后，才能让 `clear` 具有优先级。
+
+@@@@ lesson
+@@ id: clock-domain
+@@ title: 时钟域
+@@ section: 时序逻辑
+@@replace
+// ASYNC (default), SYNC, BOOT ::: // ASYNC（默认）、SYNC、BOOT
+// HIGH (default) o LOW ::: // HIGH（默认）或 LOW
+// TODO: ClockDomainConfig + ClockDomain + ClockingArea ::: // TODO: ClockDomainConfig + ClockDomain + ClockingArea
+@@theory
+`ClockDomain` 把时钟、复位（可选）、时钟使能（可选）和一份**配置**组合在一起：
+
+{{code:1}}
+
+在 `ClockingArea` 内声明的寄存器使用该时钟域：
+
+{{code:2}}
+
+在这些区域之外，使用组件的默认时钟域。顶层的默认时钟域通过 `SpinalConfig(defaultConfigForClockDomains = ...)` 配置：例如许多 FPGA 项目使用同步、高电平有效的复位，ASIC 则常用异步、低电平有效的复位。
+
+注意名称前缀：`val area` 内的寄存器 `r` 在 Verilog 中会变成 `area_r`。`Area` 也是为大型组件提供结构（以及可读名称）的主要方式。
+
+**BOOT** 复位比较特殊：它不生成复位信号，而是在 FPGA 配置时给出一个初始值（`initial` / `reg x = val`）。没有外部复位时很有用。
+@@task
+组件在默认时钟域中已经有一个计数器。再添加一个 **8 位的第二个计数器**，由 `clk2` 驱动，使用**同步、低电平有效**的复位 `rst2n`，并通过 `count2` 输出。
+
+在 Verilog 中你应该看到两个 `always` 块：一个是 `@(posedge clk or posedge reset)`，另一个是 `@(posedge io_clk2)`，里面包含复位判断。
+
+@@@@ lesson
+@@ id: fronti
+@@ title: 边沿与延迟
+@@ section: 时序逻辑
+@@theory
+许多库函数会替你创建寄存器。对于 `Bool`：
+
+- `x.rise()` 在 `x` 从 0 变为 1 时为真，持续一个周期（`x && !RegNext(x)`）；
+- `x.fall()` 是下降沿，`x.edge()` 是两种边沿；
+- `x.rise(False)` 还会固定内部寄存器的复位值，避免退出复位时出现虚假的边沿。
+
+通用的延迟：
+
+- `Delay(x, 3)` 延迟 3 个周期；
+- `History(x, 4)` 返回包含最近 4 个值的 `Vec`；
+- `BufferCC(x)` 同步来自另一个时钟域的信号（下一课会讲到）。
+
+来自按钮的输入在使用前**必须**同步，即使它“很慢”：它相对于时钟是异步的，没有同步器的话，第一个采样它的触发器可能进入亚稳态。
+@@task
+统计按钮被按下的次数：
+
+1. 用 `BufferCC` 同步 `button`；
+2. 检测同步后信号的上升沿（初始值为 `False`）；
+3. 每个边沿让 `presses`（8 位，复位为 0）加一；
+4. 同时输出 `pulse`，即边沿信号，便于调试。
+
+@@@@ lesson
+@@ id: cdc
+@@ title: 跨越时钟域
+@@ section: 时序逻辑
+@@replace
+// attraversamento non sincronizzato! ::: // 未同步的跨时钟域！
+@@theory
+如果时钟域 B 中的寄存器直接读取时钟域 A 中的寄存器，SpinalHDL 会以 **CLOCK CROSSING VIOLATION** 终止：这是该语言最有价值的检查之一，因为未同步的跨时钟域是一种在仿真中几乎看不到的 bug。
+
+正确跨越时钟域的工具：
+
+| 需要传递的内容 | 工具 |
+|---|---|
+| 一个慢速的位或一个电平 | `BufferCC(x)`（2 个触发器，被标记为跨时钟域） |
+| 一个脉冲 | 在域 A 中翻转（toggle），在域 B 中 `BufferCC` + 边沿检测 |
+| 一个不常变化的多位值 | 握手，或 `PulseCCByToggle` / `StreamCCByToggle` |
+| 一个数据流 | `StreamFifoCC`（带格雷码指针的异步 FIFO） |
+
+绝不要对多位总线的每一位各用一个 `BufferCC` 来同步：各个位可能在不同的周期到达，读到的值可能是从未存在过的值。
+
+如果你知道两个时钟域实际上是同步的（同一个时钟、相位已知），可以用 `cdA.setSynchronousWith(cdB)` 声明，此时检查不会触发。
+@@task
+`fast` 域每 4 个周期产生一个 `tick` 脉冲；`slow` 域想要统计它们。初始代码直接读取了 `tick`：运行并阅读错误信息。
+
+用**脉冲同步器**修复：在 `fast` 域中每次 `tick` 时翻转一个寄存器 `toggle`；在 `slow` 域中用 `BufferCC` 同步它，并在同步后的值**发生变化**（`edge`）时计数。只要脉冲之间的间隔大于慢速域的几个周期，这种做法就有效。

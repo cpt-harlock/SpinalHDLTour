@@ -1,0 +1,202 @@
+@@@@ lesson
+@@ id: stream
+@@ title: Flow 与 Stream
+@@ section: 接口
+@@theory
+标准库中的两种接口，到处都在使用（CPU、总线、DMA、网卡）：
+
+- `Flow[T]`：`valid` + `payload`。生产者说了算，消费者无法让它停下。
+- `Stream[T]`：`valid` + `ready` + `payload`，与 AXI-Stream 相同的握手机制。
+
+`Stream` 的规则值得背下来：
+
+1. 在 `valid && ready` 的那个周期发生一次传输（在 SpinalHDL 中：`stream.fire`）；
+2. 当 `valid` 为高而 `ready` 为低（`isStall`）时，生产者必须**保持** `valid` 和 `payload` 稳定；
+3. `valid` 不能组合依赖于 `ready`（而 `ready` 可以依赖于 `valid`）。
+
+用 `master` 和 `slave` 表示方向：`master Stream(...)` 是数据输出端（valid 和 payload 输出，ready 输入），`slave Stream(...)` 则相反。
+
+连接方式：
+
+- `out << in` 连接两个 stream（`in` 驱动 `out`），`in >> out` 是同样的连接，写法反过来；
+- `in.map(x => f(x))` 创建一个 payload 被变换后的新 stream（组合逻辑）；
+- `in.translateWith(newPayload)` 做同样的事，只是从已经算好的信号出发。
+@@task
+一个接收 8 位数字并输出其 16 位**平方**的级，要遵守握手协议。只需要 `map` 和 `<<`。
+
+然后添加一个计数器 `transfers`（16 位），每发生一次**输出**传输就加一，使用 `fire`。
+
+@@@@ lesson
+@@ id: stream-pipeline
+@@ title: Stream 上的流水线、FIFO 与过滤器
+@@ section: 接口
+@@theory
+`Stream` 的强大之处在于各种变换可以**组合**，且每一个都遵守握手协议：
+
+| 函数 | 作用 |
+|---|---|
+| `s.m2sPipe()`（或 `s.stage()`） | 寄存 `valid` 和 `payload`：切断正向的组合路径 |
+| `s.s2mPipe()` | 寄存 `ready`（skid buffer）：切断反向路径 |
+| `s.halfPipe()` | 全部寄存，但吞吐量减半 |
+| `s.queue(n)` | 插入深度为 `n` 的 `StreamFifo` |
+| `s.throwWhen(c)` | 丢弃 `c` 为真时的传输 |
+| `s.haltWhen(c)` | 在 `c` 为真期间阻塞数据流 |
+
+像 `io.in.throwWhen(...).queue(8).m2sPipe()` 这样的链，只用几个字符就生成了一个过滤器、一个 FIFO 和一个输出寄存器，而且全都正确。
+
+注意：单独一个 `s2mPipe` 就已经是 *skid buffer*，而 `s2mPipe().m2sPipe()` 会切断两条路径且不损失吞吐量：这是在 valid/ready 接口上切分时序的标准做法。在你做网卡和加速器的工作中，这正是那种否则你会手写（而且容易写错）的模块。
+
+<details markdown="1">
+<summary>m2sPipe、s2mPipe 和 halfPipe 到底“寄存”了什么？（附逐周期仿真）</summary>
+
+`Stream` 有两个方向的信号：**正向**的 `valid` 和 `payload`（master → slave），**反向**的 `ready`（slave → master）。没有寄存器时，它们以组合逻辑方式穿过该级；在多级串联时这些路径会叠加，从而限制时钟频率。“寄存”一个信号，就是让它从触发器输出：这个信号会多花一个周期，但组合路径就在这里被切断。
+
+下面的表格来自真实仿真（SpinalHDL 1.15.0 + Verilator）。上游生产者始终有数据可发（A、B、C……）；下游消费者在第 2、3、4 个周期 `ready=0`。
+
+阅读方法：各列按该级的两条路径排列。左边是反向的 **ready (←)**：先是**输出端口**（master）的 `rdy`，由消费者驱动；然后是**输入端口**（slave）的 `rdy`，由该级驱动，是前者的结果。右边是正向的**数据 (→)**：生产者在输入端提供的 `data`，然后是该级在输出端发出的 `vld` 和 `data`（`-` 表示没有有效数据）。省略了输入端的 `valid`，因为生产者始终有数据可发。输入端 `rdy=1` 时一个字已**进入**；输出端 `vld=1` 且 `rdy=1` 时一个字已**离开**。
+
+**`m2sPipe()`：寄存 `valid` 和 `payload`。** 延迟 1，吞吐量满。`ready` 保持组合逻辑，但如果寄存器是空的（气泡），该级无论如何都会声明 `ready`。
+
+{{scheme:m2s}}
+
+*简化示意图。* 两个 FF（橙色）位于正向路径上：`valid` 和 `payload` 晚一个周期输出。`ready` 保持组合逻辑，但寄存器为空（气泡）时，或门（OR）会把它强制置 1，同一个 `ready` 还充当 FF 的使能。
+
+```
+   |  ready (←)  |  数据 (→)
+ t | 输出  输入  | 输入  输出 输出
+   | rdy   rdy   | data  vld  data
+ 0 |    1     1   |  A    0   -
+ 1 |    1     1   |  B    1   A
+ 2 |    0     0   |  C    1   B
+ 3 |    0     0   |  C    1   B
+ 4 |    0     0   |  C    1   B
+ 5 |    1     1   |  C    1   B
+ 6 |    1     1   |  D    1   C
+ 7 |    1     1   |  E    1   D
+ 8 |    1     1   |  F    1   E
+ 9 |    1     1   |  G    1   F
+10 |    1     1   |  H    1   G
+11 |    1     1   |  I    1   H
+```
+
+**`s2mPipe()`：寄存 `ready`。** 延迟 0（`valid`/`payload` 通过一个多路选择器直通），吞吐量满。在第 2 个周期下游停住了，但上游仍然看到 `ready=1`（它是被寄存的，所以晚了一个周期）并交出了 C：这个字被存入后备寄存器，`ready` 要到第 3 个周期才下降。没有任何字丢失。
+
+{{scheme:s2m}}
+
+*简化示意图。* `ready` 路径上的 FF 使输入端晚一个周期才看到停止信号。没有停顿时，多路选择器让 `payload` 直接通过；第一次停顿时，到来的字被捕获到数据 FF 中（即 skid），多路选择器切换到已保存的字，而 `valid` 借助或门保持为高。
+
+```
+   |  ready (←)  |  数据 (→)
+ t | 输出  输入  | 输入  输出 输出
+   | rdy   rdy   | data  vld  data
+ 0 |    1     1   |  A    1   A
+ 1 |    1     1   |  B    1   B
+ 2 |    0     1   |  C    1   C
+ 3 |    0     0   |  D    1   C
+ 4 |    0     0   |  D    1   C
+ 5 |    1     0   |  D    1   C
+ 6 |    1     1   |  D    1   D
+ 7 |    1     1   |  E    1   E
+ 8 |    1     1   |  F    1   F
+ 9 |    1     1   |  G    1   G
+10 |    1     1   |  H    1   H
+11 |    1     1   |  I    1   I
+```
+
+**`halfPipe()`：全部寄存，但只有一个槽。** 它只有在前一个字离开之后才接受新的字（`ready = !rValid`），所以最多每 2 个周期一个字：在 12 个周期的窗口内只有 5 个字输出，而其他方案是 8–9 个。
+
+{{scheme:half}}
+
+*简化示意图。* 只有一个槽：字进入时 `valid` FF 被填满，字离开时才清空。送往输入端的 `ready` 是“槽已满”的取反，所以在这个字离开之前，不会有别的字进入：最多每 2 个周期一个字。
+
+```
+   |  ready (←)  |  数据 (→)
+ t | 输出  输入  | 输入  输出 输出
+   | rdy   rdy   | data  vld  data
+ 0 |    1     1   |  A    0   -
+ 1 |    1     0   |  B    1   A
+ 2 |    0     1   |  B    0   -
+ 3 |    0     0   |  C    1   B
+ 4 |    0     0   |  C    1   B
+ 5 |    1     0   |  C    1   B
+ 6 |    1     1   |  C    0   -
+ 7 |    1     0   |  D    1   C
+ 8 |    1     1   |  D    0   -
+ 9 |    1     0   |  E    1   D
+10 |    1     1   |  E    0   -
+11 |    1     0   |  F    1   E
+```
+
+**`s2mPipe().m2sPipe()`：切断两条路径且吞吐量满**（12 个周期输出 8 个字，与单独的 `m2sPipe` 相同），代价是寄存器数量大约翻倍。
+
+{{scheme:combo}}
+
+*简化示意图。* 两个模块串联：`s2mPipe` 寄存 `ready`，`m2sPipe` 寄存 `valid` 和 `payload`。两条路径中间都有寄存器，吞吐量依然是满的。
+
+```
+   |  ready (←)  |  数据 (→)
+ t | 输出  输入  | 输入  输出 输出
+   | rdy   rdy   | data  vld  data
+ 0 |    1     1   |  A    0   -
+ 1 |    1     1   |  B    1   A
+ 2 |    0     1   |  C    1   B
+ 3 |    0     0   |  D    1   B
+ 4 |    0     0   |  D    1   B
+ 5 |    1     0   |  D    1   B
+ 6 |    1     1   |  D    1   C
+ 7 |    1     1   |  E    1   D
+ 8 |    1     1   |  F    1   E
+ 9 |    1     1   |  G    1   F
+10 |    1     1   |  H    1   G
+11 |    1     1   |  I    1   H
+```
+
+| | 切断 | 延迟 | 吞吐量 | 触发器（N 位 payload） |
+|---|---|---|---|---|
+| `m2sPipe` | valid + payload | 1 | 满 | N + 1 |
+| `s2mPipe` | ready | 0 | 满 | N + 1 |
+| `halfPipe` | 全部 | 1 | **一半** | N + 2 |
+| `s2mPipe().m2sPipe()` | 全部 | 1 | 满 | 约 2N + 2 |
+
+</details>
+
+<details markdown="1">
+<summary>什么是 skid buffer？</summary>
+
+如果 `ready` 是被寄存的，那么当下游说“停”时，上游不能在同一时刻停下：它还会多推送一个周期，而这个字已经没有人接收了。这个字就是 “skid”（刹车后车辆的滑行）。**skid buffer** 是多出来的一个位置，用来接住它而不是丢掉它；下游一恢复，它就被清空。
+
+在 `s2mPipe` 中，这个额外的位置是 `rData`，`rValidN` 表示它是否被占用，多路选择器选择是直接发出当前的字还是已保存的字。结果是：`ready` 来自触发器，没有数据丢失，吞吐量满，代价是 `N + 1` 个触发器和一个多路选择器。每当 `ready` 经过太多逻辑时，就应该使用这个模块。
+
+</details>
+
+函数看的是*它们所作用的那个 stream* 的 payload：在 `throwWhen` 内部可以使用 `s.payload`。
+@@task
+在 `UInt(8 bits)` 的 stream 上组合一条流水线：
+
+1. 丢弃**奇数**值（`payload.lsb`）；
+2. 加入一个 8 项的 FIFO；
+3. 用 `m2sPipe` 加一个输出寄存器。
+
+同时输出 `occupancy`，即 FIFO 中的元素个数。为此你必须显式实例化 `StreamFifo`，而不是用 `queue`：`val fifo = StreamFifo(UInt(8 bits), 8)`，然后使用 `fifo.io.push`、`fifo.io.pop`、`fifo.io.occupancy`。
+
+@@@@ lesson
+@@ id: master-slave
+@@ title: 你自己的接口：IMasterSlave
+@@ section: 接口
+@@theory
+`Stream` 并不神秘：它是一个实现了 `IMasterSlave` trait 的 `Bundle`。你可以用同样的方式定义自己的接口，在 `asMaster()` 方法中声明信号**从 master 角度看**的方向：
+
+{{code:1}}
+
+此后 `master(SimpleBus(...))` 和 `slave(SimpleBus(...))` 的用法与 stream 相同，`a <> b` 会按方向连接所有信号。
+
+注意一个细节：`Stream` 本身就是一个 `Bundle`（带 `IMasterSlave`），它的字段是 `valid`、`ready` 和 `payload`。而像 `SimpleBus` 这样的接口并不是*继承*自 `Stream`，而是把它作为字段**包含**进来（组合）。因此握手的函数和规则（`fire`、`m2sPipe`……）作用于各个字段，例如 `bus.cmd.fire`，而不是整个 `bus`。这与 VexiiRiscv 的总线以及库中的总线（`Bmb`、`Axi4`、`Tilelink` 全都是这样构建的）架构相同。
+@@task
+为 `SimpleBus` 总线补全一个**存储器 slave**：
+
+- 命令包含 `write`、`address`、`data`；
+- 写操作更新一个 `Mem(Bits(32 bits), 256)`；
+- 读操作在**一个周期之后**通过 `rsp`（valid + 数据）应答，使用 `readSync`；
+- slave 始终就绪（`cmd.ready := True`）。
+
+提示：`rsp.valid := RegNext(cmd.fire && !cmd.write) init(False)` 以及 `readSync(cmd.address, enable = cmd.fire && !cmd.write)`。

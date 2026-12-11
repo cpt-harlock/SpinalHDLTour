@@ -1,0 +1,212 @@
+@@@@ lesson
+@@ id: benvenuto
+@@ title: 欢迎
+@@ section: 入门
+@@theory
+这是一个仿照 *A Tour of Go* 的 **SpinalHDL** 之旅：每一页左边是讲解和练习，右边是可以修改的代码编辑器，下方是输出：**生成的 Verilog** 和展开（elaboration）时的**控制台**。
+
+SpinalHDL 是一个 Scala 库。你的 Scala 程序**只运行一次**，也就是在*展开*阶段：它在内存中构建一张硬件图（信号、寄存器、多路选择器），SpinalHDL 对其进行检查（位宽、锁存器、时钟域跨越、组合环路），然后输出为 Verilog、SystemVerilog 或 VHDL。
+
+请始终记住这个思维模型：
+
+- **Scala 是生成器**：`if`、`for`、函数和类在展开期间运行，决定*存在哪些*硬件。
+- **SpinalHDL 的类型就是硬件**：`Bool`、`UInt`、`Reg`、`when` 描述将来存在于芯片中的导线和触发器。
+
+这不是 HLS：每个寄存器、每个多路选择器仍然要你自己逐周期描述。生成的 Verilog 与手写代码相比没有额外开销。
+
+右边的代码中：
+
+- `Component` 对应 Verilog 的 `module`；
+- 端口放在一个按惯例命名为 `io` 的 `Bundle` 中，会变成 `io_a`、`io_b`、`io_y`；
+- `SpinalVerilog(...)` 展开该组件并写出 `AndGate.v`。
+
+**如何使用本教程。** *运行*（或 `Ctrl+Enter`）会编译代码。在发布版本中输出是预编译的：你看到的是初始代码和参考答案的真实 Verilog。使用**本地运行器**（说明见 *Runner* 菜单），就可以在你自己的电脑上编译*你的*代码。你写的代码会保存在这个浏览器中。
+@@task
+原样运行代码并查看 Verilog。然后，如果你有本地运行器，试着把 `&` 改成 `|` 或 `^` 再运行：注意只有 `assign` 发生了变化。
+
+@@@@ lesson
+@@ id: componenti-e-io
+@@ title: 组件与端口
+@@ section: 入门
+@@replace
+// TODO: sostituisci le costanti con la logica corretta ::: // TODO: 用正确的逻辑替换这些常量
+@@theory
+组件是继承自 `Component` 的 Scala 类。你在其主体中声明的一切都会成为该模块*内部*的硬件。
+
+端口在 `Bundle` 中用 `in` 和 `out` 声明：
+
+{{code:1}}
+
+SpinalHDL 会替你检查的几条规则：
+
+- 每个 `out` 都必须被**驱动**（否则报错：*NO DRIVER ON*）；
+- 不能在组件内部给 `in` 赋值；
+- Verilog 名称来自 Scala 名称：`io.ready` → `io_ready`。如果 bundle 取了别的名字，前缀也会随之改变。
+
+组合逻辑赋值写作 `:=`（*目标 := 源*）。它相当于 Verilog 的 `assign`，不过我们会看到它也可以用在条件块内部。
+
+用 `case class` 代替 `class` 是常见习惯：不用写 `new`，模块名也更干净。
+@@task
+补全一个**半加器**：`sum` 是两个输入的异或（XOR），`carry` 是它们的与（AND）。`Bool` 上的逻辑运算符是 `&`、`|`、`^`、`!`（取反）。
+
+@@@@ lesson
+@@ id: tipi-base
+@@ title: 基本类型：Bool、Bits、UInt、SInt
+@@ section: 入门
+@@theory
+你会一直用到的四种类型：
+
+| 类型 | 含义 | 声明 | 常量 |
+|---|---|---|---|
+| `Bool` | 一位 | `Bool()` | `True`、`False` |
+| `Bits` | 不带算术的向量 | `Bits(8 bits)` | `B"8'xA5"`、`B(5, 8 bits)` |
+| `UInt` | 无符号整数 | `UInt(8 bits)` | `U(200, 8 bits)`、`U"8'd200"` |
+| `SInt` | 有符号整数（二进制补码） | `SInt(8 bits)` | `S(-3, 8 bits)` |
+
+务必区分**声明**（某个位宽的信号）和**字面量**（带具体数值的常量）。`8 bits` 是被转换成位宽的 Scala `Int`：它在展开时就已确定。
+
+SpinalHDL 对位宽很严格：把 `UInt(8 bits)` 赋给 `UInt(16 bits)` 会报 *WIDTH MISMATCH*。转换必须显式写出：
+
+- `x.resize(16)`（或 `x.resized`，它从目标取位宽）：对 `UInt` 用 0 扩展，对 `SInt` 复制符号位；
+- `x.asUInt`、`x.asSInt`、`x.asBits`：重新解释这些位，位宽不变；
+- `x(3 downto 0)` 取出一个区间，`x.msb` / `x.lsb` 取最高/最低位。
+
+`Bits` 没有 `+`：需要算术时，先转换成 `UInt` 或 `SInt`。这是有意为之，让你的意图一目了然。
+@@task
+组件接收一个字节 `raw`。请产生：
+
+- `zext`：把 `raw` 当作无符号数并扩展到 16 位；
+- `sext`：把 `raw` 当作有符号数并扩展到 16 位；
+- `lowNibble`：最低 4 位，类型为 `Bits`。
+
+然后在 Verilog 中比较这两种扩展的写法。
+
+@@@@ lesson
+@@ id: operatori
+@@ title: 运算符与位宽
+@@ section: 入门
+@@replace
+// in alternativa: io.word.subdivideIn(8 bits).reverse.asBits() ::: // 另一种写法：io.word.subdivideIn(8 bits).reverse.asBits()
+// 9 bit ::: // 9 位
+@@theory
+算术运算符有精确的位宽规则，这也是 SpinalHDL 与 Verilog 差别最大的地方：在 Verilog 中多出来的位会悄无声息地消失。
+
+| 运算符 | 结果 |
+|---|---|
+| `a + b`、`a - b` | 位宽 `max(wa, wb)`，进位丢失 |
+| `a +^ b`、`a -^ b` | 位宽 `max(wa, wb) + 1`，保留进位 |
+| `a +\| b` | **饱和**加法，结果不超过可表示的最大值 |
+| `a * b` | 位宽 `wa + wb` |
+| `a << n`（n 为 Scala 整数） | 位宽 `wa + n` |
+| `a \|<< n` | **保持**位宽的移位 |
+| `a ## b` | 拼接，`a` 在高位，结果为 `Bits` |
+
+比较运算（`===`、`=/=`、`<`、`>=`……）返回 `Bool`。注意是三个等号：`==` 是 *Scala* 中对象之间的相等，不是硬件比较。
+
+另一个常用工具：`x.subdivideIn(4 bits)` 把向量切成由 4 位片段组成的 `Vec`，`.reverse` 反转它们的顺序。这是做*字节交换*最易读的方式。
+@@task
+一个组件里的两项任务：
+
+1. `sum`（8 位）和 `carry`（1 位）必须是 `a + b` 的结果，且不能丢掉进位。提示：用 `+^`，再取 `msb`。
+2. `swapped` 必须是把 `word` 的两个字节交换后的结果（例如 `0x12AB` → `0xAB12`）。使用 `##` 或 `subdivideIn`。
+
+@@@@ lesson
+@@ id: assegnazioni
+@@ title: 最后一次赋值生效
+@@ section: 入门
+@@replace
+// TODO: un for da 0 a 7 con un when ::: // TODO: 一个从 0 到 7 的 for，里面放一个 when
+// i più alti vengono dopo → vincono ::: // 位置更高的在后面 → 它们生效
+// sovrascrive il default quando cond è vera ::: // cond 为真时覆盖默认值
+// valore di default ::: // 默认值
+@@theory
+在 SpinalHDL 中，**语句并不像软件那样顺序执行**：它们描述的是同时存在的硬件。不过有一条顺序规则让代码非常有表现力：如果同一个信号被多次赋值，则**最后一次有效的赋值生效**（*last valid assignment wins*），和 Verilog 的 `always @(*)` 完全一样。
+
+{{code:1}}
+
+这会变成一个多路选择器：`y = cond ? 42 : 0`。
+
+与 Scala 的 `for` 结合，就可以不用手写一长串 `if` 来构造优先级：
+
+{{code:2}}
+
+`for` 在展开期间运行，把四个 `when` “展开”：在 Verilog 中你会看到四个级联的多路选择器，而不是一个循环。
+
+赋值运算符：
+
+- `:=` 标准赋值；
+- `\=` “变量式”赋值：值对后面的语句立即可见（很少用到，例如用于增量计算）；
+- `<>` 根据方向自动连接两个接口（讲层次结构时会看到）。
+@@task
+写一个 8 输入的**优先编码器**：`index` 是 `req` 中**最高有效**的为 1 的位的位置，`valid` 表示是否至少有一位为 1。如果 `req` 为零，`index` 必须为 0。
+
+使用默认值和 Scala 的 `for`：由于最后一次赋值生效的规则，迭代顺序决定了优先级。
+
+@@@@ lesson
+@@ id: when-mux
+@@ title: when、Mux 与 ? 运算符
+@@ section: 入门
+@@theory
+`when` 就是硬件中的 `if`。条件是一个**硬件**的 `Bool`，在电路中每时每刻都在求值：
+
+{{code:1}}
+
+注意不要把它和 Scala 的 `if` 混淆：`if (width > 8)` 只在展开期间求值*一次*，用来决定是否生成某一段硬件。`when(x > 8)` 则生成一个多路选择器。
+
+对于简单的选择，有两种紧凑写法：
+
+- `Mux(cond, ifTrue, ifFalse)`；
+- `cond ? ifTrue | ifFalse`：含义相同，语法更接近 Verilog 的 `?:`。
+
+在 `when` 内部可以给多个信号赋值，也可以嵌套其他 `when`；只在部分分支中被赋值的信号必须有默认值（两课之后讲*锁存器*时会看到）。
+@@task
+实现一个**限幅器**：`y` 是被限制在区间 `[lo, hi]` 内的 `x`。如果 `x < lo` 输出 `lo`，如果 `x > hi` 输出 `hi`，否则输出 `x`。使用 `when/elsewhen/otherwise`。
+
+然后作为练习，再用 `? |` 运算符或 `Mux` 计算 `isClipped`（`x` 在区间之外时为真），尽管这里一个简单的或（OR）就够了。
+
+@@@@ lesson
+@@ id: switch
+@@ title: switch：一个小型 ALU
+@@ section: 入门
+@@replace
+// TODO: switch su io.op ::: // TODO: 对 io.op 做 switch
+// più valori nello stesso ramo ::: // 同一分支匹配多个值
+@@theory
+当你根据某个信号的值做选择时，`switch` 比一长串 `when` 更易读，并且会生成 Verilog 的 `case`：
+
+{{code:1}}
+
+两个有用的检查：如果某个 `is` 永远不可能到达（值重复），会得到 *UNREACHABLE IS STATEMENT* 错误；如果覆盖了所有可能的值，就不需要 `default`。
+
+`is` 接受字面量、Scala 整数，以及（后面会讲到的）`SpinalEnum` 枚举值。给操作码起个名字通常很方便，可以用 Scala 常量：
+
+{{code:2}}
+@@task
+一个 8 位 ALU，`op` 为 2 位：
+
+| op | 运算 |
+|---|---|
+| 0 | `a + b` |
+| 1 | `a - b` |
+| 2 | `a & b` |
+| 3 | `a \| b` |
+
+再增加一个输出 `zero`，结果为 0 时为真。`UInt` 上的逻辑运算可以直接使用。
+
+@@@@ lesson
+@@ id: latch
+@@ title: 锁存器：SpinalHDL 说不行的时候
+@@ section: 入门
+@@theory
+一个组合逻辑信号如果**只在 `when` 的部分分支中被赋值**，那么在其他情况下它就应该“记住”之前的值。在 Verilog 中，这会悄悄地产生一个*锁存器*，几乎总是 bug。SpinalHDL 则会以 **LATCH DETECTED** 错误停下来，并告诉你是哪个信号、哪一行。
+
+这是大家喜欢 SpinalHDL 的原因之一：许多在 Verilog 中要到综合阶段（甚至更糟，到硬件上）才发现的错误，在这里展开期间就会暴露出来。同类的其他检查：
+
+- *COMBINATORIAL LOOP*：一个信号依赖于它自己，中间没有寄存器；
+- *NO DRIVER ON*：某个输出或被读取的信号从未被赋值；
+- *ASSIGNMENT OVERLAP*：某次赋值被后面的赋值完全覆盖，因而毫无作用；
+- *WIDTH MISMATCH*：位宽不同却没有显式转换。
+
+解决锁存器的办法是在 `when` 之前给出一个**默认值**（剩下的交给“最后一次赋值生效”规则），或者用 `otherwise` 覆盖所有分支。
+@@task
+运行初始代码并阅读控制台中的错误：它指出了 `io_y` 和行号。通过添加默认值来修复它，使 `en` 为假时 `y` 等于 `0`。

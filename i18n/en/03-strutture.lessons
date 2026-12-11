@@ -1,0 +1,107 @@
+@@@@ lesson
+@@ id: bundle
+@@ title: Bundle: composite types
+@@ section: Data structures
+@@replace
+// asBits metterebbe r nei bit bassi: costruiamo l'ordine a mano ::: // asBits would put r in the low bits: we build the order by hand
+@@theory
+A `Bundle` is a structure: a named group of signals that you declare, assign and pass around as a single type. You have already used one for `io`; defining your own is just as easy:
+
+{{code:1}}
+
+Being a Scala class, a bundle can have **parameters** (the widths above) and **methods** that generate hardware:
+
+{{code:2}}
+
+Useful operations:
+
+- `a := b` assigns field by field (names must match);
+- `x.asBits` concatenates all fields into a `Bits`; **the first declared field ends up in the least significant bits**;
+- `x.assignFromBits(bits)` does the inverse operation;
+- in the Verilog every field becomes a separate signal: `io_in_r`, `io_in_g`…
+
+For the I/O of your SoC with video output, a well-defined pixel bundle will spare you many bit-order mistakes.
+@@task
+Convert an RGB888 pixel to RGB565 by taking the most significant bits of each channel (5, 6 and 5 bits). Then produce `packed`, the 16-bit word in the standard RGB565 format: red in bits 15..11, green in 10..5, blue in 4..0.
+
+Use `##` for `packed`, and compare with what you would get from `asBits` (remember the field order).
+
+@@@@ lesson
+@@ id: vec
+@@ title: Vec and reductions
+@@ section: Data structures
+@@replace
+// 4 porte ::: // 4 ports
+// 4 registri ::: // 4 registers
+@@theory
+`Vec(type, n)` is a hardware array of `n` elements of the same type:
+
+{{code:1}}
+
+Two ways of indexing, very different in hardware:
+
+- `v(2)` with a **Scala integer**: it is just a connection to the third element, zero cost;
+- `v(io.sel)` with a **signal**: generates a multiplexer (when reading) or a decoder (when writing).
+
+A `Vec` is also a Scala collection, so you can use `map`, `zip`, `foreach`, `reduce`. For reductions there is a hardware-oriented version:
+
+{{code:2}}
+
+`reduce` would build a linear chain of `n - 1` operators (long critical path), `reduceBalancedTree` a **tree** of depth `log2(n)`. It is the same idea as parallel reductions on GPUs, applied to timing.
+@@task
+Given 8 values of 8 bits:
+
+- `maximum` is the maximum, computed with `reduceBalancedTree` and a `Mux`;
+- `selected` is the value at the dynamic index `sel`;
+- `anyZero` is true if at least one value is zero (hint: `map(_ === 0)` then `orR` on a `Vec[Bool]` or `reduce(_ || _)`).
+
+@@@@ lesson
+@@ id: mem
+@@ title: Memories and ROMs generated from Scala
+@@ section: Data structures
+@@replace
+// TODO: tabella calcolata in Scala ::: // TODO: table computed in Scala
+@@theory
+`Mem(type, depth)` declares a memory. Ports are created by calling methods:
+
+| Method | Port |
+|---|---|
+| `mem.readAsync(addr)` | combinational read (LUT RAM) |
+| `mem.readSync(addr, enable)` | registered read, one cycle of latency (Block RAM) |
+| `mem.write(addr, data, enable)` | synchronous write |
+| `mem.readWriteSync(...)` | single read/write port |
+
+To get a BRAM inferred by the synthesis tool you almost always need a **synchronous read**: the one-cycle latency is the price to pay.
+
+The initial content is passed with `initialContent` (or `mem.init(...)`) and is a normal Scala collection: you can **compute it during elaboration** with all the maths you want. Sine tables, filter coefficients, microcode, a small bootloader read from a file: it is one of the places where the "Scala as a generator" approach pays off most.
+
+By default SpinalHDL writes the content to a `.bin` file read by `$readmemb`. With `SpinalConfig(inlineRom = true)` the ROMs are instead written directly in the Verilog: handy for this tour.
+@@task
+Build a **sine ROM** of 64 signed 8-bit samples covering one full period: sample `i` is `round(127 * sin(2π·i/64))`. Compute the table in Scala with `Seq.tabulate`, create the `Mem` with `initialContent` and read it with `readSync`.
+
+Generate with `SpinalConfig(inlineRom = true)` to see the values in the Verilog.
+
+Beware of a real trap: `import spinal.lib._` brings in a package `spinal.lib.math`, which **hides** `scala.math`. So write `scala.math.sin`, `scala.math.Pi`, `scala.math.round`, otherwise the Scala compiler complains that `sin` does not exist. Typical symptom: `object math is not a member of package spinal` (if you write `spinal.math`) or `not found: value sin`.
+
+A second trap: a Scala `Seq` is **immutable**. You cannot fill it with `table(i) = ...` (error `value update is not a member of Seq[...]`). Build it directly with `Seq.tabulate(n)(i => ...)` or, if you really need to write element by element, use an `Array` or an `ArrayBuffer` and convert it to a `Seq` at the end. Remember this is Scala code run at elaboration time: it does not generate hardware and has nothing to do with `Mem`.
+
+@@@@ lesson
+@@ id: enum
+@@ title: Enumerations
+@@ section: Data structures
+@@replace
+// TODO: switch(state) { is(Light.RED) { ... } ... } ::: // TODO: switch(state) { is(Light.RED) { ... } ... }
+@@theory
+`SpinalEnum` defines a type with symbolic values:
+
+{{code:1}}
+
+You compare with `===`, use it in `switch/is`, and in the Verilog you get `localparam`s with the names, plus a debug string visible in waveforms.
+
+The **encoding** is chosen at declaration: `SpinalEnum(binarySequential)` (default), `binaryOneHot`, `graySequential`, or a hand-made encoding with `defaultEncoding = SpinalEnumEncoding("custom")(RED -> 1, ...)`. One-hot is often faster on FPGAs; binary uses fewer flip-flops.
+
+Enumerations are the basis of hand-written state machines. Later we will see the `StateMachine` library, which generates them for you.
+@@task
+A **traffic light**: red for 6 cycles, green for 5, yellow for 2, then red again. Use a `Light` state register, a `timer` counter and a `switch`. The outputs `red`, `green`, `yellow` are true in the corresponding state.
+
+Then try changing the encoding to `binaryOneHot` and look at the Verilog.

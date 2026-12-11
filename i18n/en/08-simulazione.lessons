@@ -1,0 +1,94 @@
+@@@@ lesson
+@@ id: sim-base
+@@ title: Simulating with SpinalSim
+@@ section: Simulation
+@@replace
+println("test parziale ok") ::: println("partial test ok")
+s"ciclo $cycle: value= ::: s"cycle $cycle: value=
+s"ciclo $cycle: wrap errato" ::: s"cycle $cycle: wrong wrap"
+"clear non ha azzerato il contatore" ::: "clear did not reset the counter"
+s"ok: 25 cicli verificati, $wraps wrap, clear funzionante" ::: s"ok: 25 cycles checked, $wraps wraps, clear works"
+// TODO: ripeti per 25 cicli e controlla anche wrap ::: // TODO: repeat for 25 cycles and also check wrap
+// aspetta 5 fronti ::: // wait for 5 edges
+// dopo waitSampling leggiamo i valori campionati dal fronte ::: // after waitSampling we read the values sampled at the edge
+// genera clock e reset ::: // generate clock and reset
+// il fronte ha applicato l'incremento ::: // the edge has applied the increment
+// leggi un'uscita ::: // read an output
+// scrivi un ingresso ::: // write an input
+// valore che il contatore ha prima di ogni fronte ::: // value the counter has before each edge
+@@theory
+SpinalSim writes the testbench **in Scala**, while the design runs in a real simulator (Verilator by default; also Icarus, GHDL, VCS, XSim). No Verilog testbench: you have all of Scala available to generate stimuli and reference models.
+
+The skeleton:
+
+{{code:1}}
+
+- `#=` assigns a value from the testbench; `.toInt`, `.toBoolean`, `.toBigInt` read;
+- `waitSampling()`, `waitRisingEdge()`, `sleep(t)` advance time;
+- `fork { ... }` creates a parallel simulation thread, `join` waits for it;
+- `withWave` saves the waveforms (`simWorkspace/<Dut>/test.vcd`, openable with GTKWave or Surfer);
+- a failed `assert` stops the simulation with the instant and the message.
+
+This tour's **local runner** also runs simulations, if Verilator is installed. On this published page you see the real simulation output, obtained with Verilator 5.020.
+
+A detail that is confusing at first: right after `waitSampling()` you read the values **sampled** by the edge, i.e. those from *before* the registers update. It is the same view another flip-flop in the circuit would have. So if the counter was 3 and the edge takes it to 4, after `waitSampling()` you still read 3; you see the 4 at the next edge. The reference model must be written with this in mind (this lesson's solution shows it).
+@@task
+The modulo-N counter from the *Registers* lesson is already included. Write a test that:
+
+1. enables counting and checks for 25 cycles that `value` follows the model `(cycle % 10)`;
+2. checks that `wrap` is high **exactly** when the model equals 9;
+3. raises `clear` for one cycle and checks that the counter goes back to 0.
+
+Print a summary line at the end. The starter code already does point 1 for one cycle: extend it.
+
+@@@@ lesson
+@@ id: sim-stream
+@@ title: Testing a Stream: driver, monitor, scoreboard
+@@ section: Simulation
+@@replace
+s"inviati $sent valori" ::: s"sent $sent values"
+s"ok: inviati $sent valori, $expected pari ricevuti in ordine" ::: s"ok: sent $sent values, $expected even ones received in order"
+// TODO: StreamReadyRandomizer e StreamMonitor ::: // TODO: StreamReadyRandomizer and StreamMonitor
+// TODO: pushRef se pari ::: // TODO: pushRef if even
+@@theory
+For handshake interfaces, writing `valid` and `ready` by hand cycle by cycle is long and fragile. `spinal.lib.sim` offers three building blocks:
+
+- `StreamDriver(stream, cd) { payload => ...; true }`: drives the *input* side. On every transfer it calls your function, which fills the payload and returns `true` if there is data to send;
+- `StreamReadyRandomizer(stream, cd)`: on the *output* side it raises and lowers `ready` at random, to provoke stalls;
+- `StreamMonitor(stream, cd) { payload => ... }`: calls your function on every `fire`.
+
+And a comparator:
+
+- `ScoreboardInOrder[T]()`: `pushRef` for the expected values (from the model), `pushDut` for the observed ones; it reports the first mismatch immediately, and `checkEmptiness()` at the end verifies that nothing is missing.
+
+The "random driver + Scala model + monitor + scoreboard" scheme is the same as UVM verification, in a tenth of the lines. With random stalls on both sides you uncover the handshake bugs (lost or duplicated data) that a directed test does not find.
+
+The driver also has a random delay between one item and the next (`transactionDelay`), to vary the input pressure.
+@@task
+The filter from the *Pipelines, FIFOs and filters* lesson is included. Complete the test:
+
+- the driver sends 200 random values and, **for each one that is even**, puts it in the scoreboard as expected (`pushRef`);
+- the monitor on the output puts the observed values in (`pushDut`);
+- `ready` on the output is random;
+- at the end wait for the scoreboard to have received everything and call `checkEmptiness()`.
+
+@@@@ lesson
+@@ id: prossimi-passi
+@@ title: Where to go now
+@@ section: Simulation
+@@replace
+// stop, dati, start ::: // stop, data, start
+@@theory
+You have seen the core of the language: types, combinational and sequential logic, clock domains, data structures, hierarchy, interfaces, library, buses, plugins and simulation. The code on the right puts many pieces together: a small top level that receives bytes on a `Stream`, puts them in a FIFO and transmits them over UART, with an activity LED. It is almost an "echo" ready for the board.
+
+To continue, in order of usefulness for your SoC project:
+
+1. **The practical guide** we wrote (*SpinalHDL: A Practical Guide*): the sections on the *Pipeline API* (`spinal.lib.misc.pipeline`) and on *Plugins and Fiber* are the direct bridge to the VexiiRiscv code.
+2. **The VexiiRiscv code**: start from `VexiiRiscv.scala` and the smallest plugins (`IntAluPlugin`, `SrcPlugin`), with this tour at your side.
+3. **Murax / Briey** (in VexRiscv): complete SoCs with APB, UART, GPIO, to use as a model for the peripherals part.
+4. **Formal**: SpinalHDL generates properties for SymbiYosys (`FormalConfig`), useful for your SoC's FIFOs and arbiters.
+5. **More serious simulation**: `SimConfig.withFstWave`, multiple tests on the same compiled model, co-simulation with the firmware's C code.
+
+And of course: go back to the lessons with the local runner and try to break things. SpinalHDL's errors are an excellent teacher.
+@@task
+Run the example. With the local runner try changing the FIFO depth or the baud rate, or replacing the `UartTx` with the one you wrote in the state machines lesson.
