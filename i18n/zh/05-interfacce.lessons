@@ -190,7 +190,11 @@
 
 此后 `master(SimpleBus(...))` 和 `slave(SimpleBus(...))` 的用法与 stream 相同，`a <> b` 会按方向连接所有信号。
 
-注意一个细节：`Stream` 本身就是一个 `Bundle`（带 `IMasterSlave`），它的字段是 `valid`、`ready` 和 `payload`。而像 `SimpleBus` 这样的接口并不是*继承*自 `Stream`，而是把它作为字段**包含**进来（组合）。因此握手的函数和规则（`fire`、`m2sPipe`……）作用于各个字段，例如 `bus.cmd.fire`，而不是整个 `bus`。这与 VexiiRiscv 的总线以及库中的总线（`Bmb`、`Axi4`、`Tilelink` 全都是这样构建的）架构相同。
+注意一个细节：`Stream` 本身就是一个 `Bundle`（带 `IMasterSlave`），它的字段是 `valid`、`ready` 和 `payload`。而像 `SimpleBus` 这样的接口并不是*继承*自 `Stream`，而是把它作为字段**包含**进来（组合）。因此握手的函数和规则（`fire`、`m2sPipe`……）作用于各个字段，例如 `bus.cmd.fire`，而不是整个 `bus`。
+
+有一个看似例外的情况（参考答案中用到了）：如果 payload 是 `Bundle`（比如 `SimpleCmd`），`spinal.lib` 中的一个*隐式转换*（`DataCarrier[T] => T`，在 `import spinal.lib._` 后生效）会自动把 stream 转换为它的 payload。因此你可以写 `cmd.address` 而不必写 `cmd.payload.address`：这只是语法糖，不是继承，而且只适用于 payload 为 `Bundle` 的情况（对于 `Stream(UInt(8 bits))` 仍需写 `.payload`）。
+
+这与 VexiiRiscv 的总线以及库中的总线（`Bmb`、`Axi4`、`Tilelink` 全都是这样构建的）架构相同。
 @@task
 为 `SimpleBus` 总线补全一个**存储器 slave**：
 

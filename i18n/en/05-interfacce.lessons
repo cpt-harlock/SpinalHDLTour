@@ -190,7 +190,11 @@ Also expose `occupancy`, the number of elements in the FIFO. To get it you must 
 
 From here on `master(SimpleBus(...))` and `slave(SimpleBus(...))` work as for streams, and `a <> b` connects everything respecting the directions.
 
-A detail to watch: `Stream` is itself a `Bundle` (with `IMasterSlave`) whose fields are `valid`, `ready` and `payload`. An interface such as `SimpleBus`, however, does not *inherit* from `Stream`: it **contains** it as a field (composition). The functions and handshake rules (`fire`, `m2sPipe`…) therefore apply to the individual fields, for example `bus.cmd.fire`, not to `bus` as a whole. It is the same architecture as the VexiiRiscv buses and the library's (`Bmb`, `Axi4`, `Tilelink` are all built this way).
+A detail to watch: `Stream` is itself a `Bundle` (with `IMasterSlave`) whose fields are `valid`, `ready` and `payload`. An interface such as `SimpleBus`, however, does not *inherit* from `Stream`: it **contains** it as a field (composition). The functions and handshake rules (`fire`, `m2sPipe`…) therefore apply to the individual fields, for example `bus.cmd.fire`, not to `bus` as a whole.
+
+One apparent exception, used in the solution: if the payload is a `Bundle` (like `SimpleCmd`), an *implicit conversion* from `spinal.lib` (`DataCarrier[T] => T`, active with `import spinal.lib._`) automatically turns the stream into its payload. That is why you can write `cmd.address` instead of `cmd.payload.address`: it is just syntactic sugar, not inheritance, and it only works with `Bundle` payloads (with `Stream(UInt(8 bits))` you need `.payload`).
+
+It is the same architecture as the VexiiRiscv buses and the library's (`Bmb`, `Axi4`, `Tilelink` are all built this way).
 @@task
 Complete a **memory slave** for the `SimpleBus` bus:
 

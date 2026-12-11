@@ -292,7 +292,11 @@ case class SimpleBus(aw: Int, dw: Int) extends Bundle with IMasterSlave {
 
 Da qui in poi `master(SimpleBus(...))` e `slave(SimpleBus(...))` funzionano come per gli stream, e `a <> b` collega tutto rispettando le direzioni.
 
-Attenzione a un dettaglio: `Stream` è esso stesso un `Bundle` (con `IMasterSlave`) i cui campi sono `valid`, `ready` e `payload`. Un'interfaccia come `SimpleBus` però non *eredita* da `Stream`: lo **contiene** come campo (composizione). Le funzioni e le regole dell'handshake (`fire`, `m2sPipe`…) si applicano quindi ai singoli campi, ad esempio `bus.cmd.fire`, non a `bus` nel suo insieme. È la stessa architettura dei bus di VexiiRiscv e della libreria (`Bmb`, `Axi4`, `Tilelink` sono tutti costruiti così).
+Attenzione a un dettaglio: `Stream` è esso stesso un `Bundle` (con `IMasterSlave`) i cui campi sono `valid`, `ready` e `payload`. Un'interfaccia come `SimpleBus` però non *eredita* da `Stream`: lo **contiene** come campo (composizione). Le funzioni e le regole dell'handshake (`fire`, `m2sPipe`…) si applicano quindi ai singoli campi, ad esempio `bus.cmd.fire`, non a `bus` nel suo insieme.
+
+Un'apparente eccezione, usata nella soluzione: se il payload è un `Bundle` (come `SimpleCmd`), un'*implicita* di `spinal.lib` (`DataCarrier[T] => T`, attiva con `import spinal.lib._`) converte automaticamente lo stream nel suo payload. Per questo puoi scrivere `cmd.address` invece di `cmd.payload.address`: è solo zucchero sintattico, non ereditarietà, e funziona solo con payload `Bundle` (con `Stream(UInt(8 bits))` serve `.payload`).
+
+È la stessa architettura dei bus di VexiiRiscv e della libreria (`Bmb`, `Axi4`, `Tilelink` sono tutti costruiti così).
 @@task
 Completa uno **slave di memoria** per il bus `SimpleBus`:
 
