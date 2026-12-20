@@ -21,6 +21,29 @@ The FPGA "hello world" is blinking an LED, and the library has two building bloc
 The number of cycles is computed **in Scala** from the frequency: the ULX3S has a 25 MHz oscillator, so half a second is 12,500,000 cycles. You can also write `Timeout(500 ms)`: SpinalHDL converts using the declared frequency of the clock domain (`ClockDomain.current.frequency`), which you set with `SpinalConfig(defaultClockDomainFrequency = FixedFrequency(25 MHz))`.
 
 For an LED always use parametric values: in simulation you will want to count to 10, not to 12 million.
+
+### The APIs in detail
+
+| API | Meaning |
+|---|---|
+| `Counter(n)`, `Counter(start, end)`, `Counter(32 bits)` | `n` values 0..n-1; **inclusive** range; fixed width |
+| `c.value`, `c.valueNext` | current / next-cycle value (a `UInt`; a `Counter` can also be used directly: `c + 1`, `c === 3`) |
+| `c.increment()`, `c.decrement()`, `c.clear()` | commands; call them in a `when` or unconditionally (several commands in the same cycle are merged) |
+| `c.willIncrement`, `c.willClear` | `Bool`: there was a command in the current cycle |
+| `c.willOverflow`, `c.willOverflowIfInc` | true when the counter **is about to** return to the start (the second version ignores whether there is an `increment()`) |
+| `CounterFreeRun(n)` | always increments: the frequency divider |
+| `Timeout(cycles)`, `Timeout(500 ms)` | a `Bool` (state) that rises after N cycles; `clear()`, `clearWhen(c)`; internally a `CounterFreeRun` and a register |
+
+The classic pattern is the **prescaler + counter**: one pulse per millisecond that advances a 32-bit counter.
+
+```scala
+val tick   = CounterFreeRun(clockHz / 1000).willOverflow   // a one-cycle pulse every ms
+val millis = Counter(32 bits)
+when(tick) { millis.increment() }
+```
+
+`willOverflow` is a **one-cycle** pulse: it is the correct way to enable slower logic without creating a second clock (a clock derived from a counter creates a new domain, with all the problems of the CDC lesson).
+
 @@task
 A blinker for 8 LEDs on a 25 MHz board:
 
@@ -46,6 +69,37 @@ The `spinal.lib.fsm` library writes the state enumeration, state register and `s
 - there are also `StateDelay` (a state that waits N cycles) and nested FSMs.
 
 An 8N1 UART transmitter is the perfect example, and you will really need it for your SoC's console: start bit at 0, 8 data bits **LSB first**, stop bit at 1, each lasting `clockHz / baud` cycles. The data arrives on a `Stream`: you accept a byte only when you are in `idle`.
+
+### The APIs in detail
+
+| API | Meaning |
+|---|---|
+| `new StateMachine { ... }` | container: you declare the states inside; it generates the enumeration, the state register and the `switch` |
+| `new State`, `new State with EntryPoint` | a state; the one with `EntryPoint` is the start state (or `setEntry(s)`) |
+| `s.whenIsActive { }` | combinational logic **every cycle** in which `s` is active |
+| `s.onEntry { }`, `s.onExit { }` | executed in the cycle in which you enter / leave |
+| `s.whenIsNext { }` | executed in the cycle **before** entering `s`: handy to prepare a registered output |
+| `goto(s)` | transition; the last `goto` executed in the cycle wins (like any assignment) |
+| `exit()` | in a nested FSM: the child FSM ends and the parent continues |
+| `isActive(s)`, `isEntering(s)`, `isExiting(s)` | `Bool`s to use outside the states (also in other parts of the component) |
+| `new StateDelay(n)` | a state that waits `n` cycles (or `500 us`) and then *completes*: used with `s.whenCompleted { goto(...) }` |
+| `new StateFsm(fsm)` | a state containing another FSM; it completes when that one ends |
+| `new StateParallelFsm(a, b)` | runs several FSMs in parallel; completes when all have finished |
+| `fsm.setEncoding(binaryOneHot)` | state encoding (`binarySequential` is the default; also `graySequential`) |
+
+An example with `StateDelay`, which avoids hand-written counters:
+
+```scala
+val fsm = new StateMachine {
+  val idle  = new State with EntryPoint
+  val pause = new StateDelay(100)               // 100 cycles
+  idle.whenIsActive { when(io.go) { goto(pause) } }
+  pause.whenCompleted { goto(idle) }
+}
+```
+
+Two warnings. (1) `onEntry`/`onExit` are written **combinationally**: assignments to a `Reg` inside `onEntry` happen in the cycle of the transition, not the one after. (2) An FSM *registers* the state but not the outputs: if you want a glitch-free `txd`, assign it to a `Reg` inside `whenIsActive` (or compute it from `isActive` and register it with `RegNext`).
+
 @@task
 Complete the transmitter. You already have the baud *tick* generator (`tick` is 1 for one cycle every `divider` cycles, and realigns with `restart`). The states are `idle`, `start`, `data`, `stop`:
 
@@ -76,5 +130,102 @@ Useful tools:
 - `setBlackBoxName` / `setDefinitionName` to adapt the names.
 
 In the example a generic PLL produces a faster clock and a `locked` signal; the rest of the design runs in the new domain, held in reset until the PLL is locked. It is the starting scheme of any ULX3S top level (there the real primitive is `EHXPLLL`, with parameters computed by `ecppll`).
+
+### The APIs in detail
+
+| API | Meaning |
+|---|---|
+| `addGeneric("NAME", value)` | Verilog/VHDL `parameter`/`generic`: `Int`, `Boolean`, `String`, `BigInt`, `Bool`, `Bits` |
+| `setDefinitionName("name")` | name of the module to instantiate (default: the class name) |
+| `noIoPrefix()` | ports appear without `io_` (indispensable for vendor primitives) |
+| `mapClockDomain(cd, clock, reset, enable)` | connects a `ClockDomain` to the `clock`/`reset` ports; `mapCurrentClockDomain(clock = io.clk, reset = io.rst)` uses the current domain |
+| `addRTLPath("rtl/x.v")` | registers the source file: needed by simulation (Verilator compiles it with the rest) and by the file list for synthesis |
+| `inout(Analog(Bool()))` | bidirectional port (pad, tri-state bus); connected with `<>` |
+
+`inout` ports are the typical case of I/O pads. With `Analog` you cannot read or write with `:=`: the only allowed operation is connecting two terminals with `<>`, and the real pad (a vendor primitive, for instance Lattice's `BB`) decides the direction with its `T` input:
+
+```scala
+class BB_PAD extends BlackBox {
+  val io = new Bundle {
+    val I = in Bool();  val T = in Bool()
+    val O = out Bool(); val B = inout(Analog(Bool()))
+  }
+  noIoPrefix()
+  setDefinitionName("BB")
+}
+// in the component:  io.pad <> bb.io.B
+```
+
+**Mind the simulation.** Verilator simulates a `BlackBox` only if it has its source (`addRTLPath`); for vendor primitives (PLLs, pads) you usually write a **simulation model** or replace the blackbox with a SpinalHDL version in the tests.
+
 @@task
 It is an example: run it and look at how the blackbox appears in the Verilog, with its `parameter`s and without prefixes on the ports. Also note the reset of the derived domain, built from `!locked`.
+
+@@@@ lesson
+@@ id: pipeline-api
+@@ title: Pipeline API: nodes, Payloads and links
+@@ section: Library
+@@theory
+When a pipeline grows (a CPU, a DSP datapath), hand-writing the registers between stages becomes the main problem: a value computed in stage 1 and used in stage 4 must be carried by two intermediate registers that *you have to remember to write*; moving the multiplier one stage means redoing all the wiring; `valid`/`ready`/flush must be replicated everywhere. The **Pipeline API** (`spinal.lib.misc.pipeline`, since 1.10; it is the foundation of VexiiRiscv) separates *what* is computed from *where* the registers are.
+
+Four concepts:
+
+| Concept | What it is |
+|---|---|
+| `Payload[T]` | a **name** (key) for a value that travels down the pipeline; not a signal yet |
+| `Node` | one "layer" of the pipeline: it has `valid`/`ready`/`cancel` and, for each Payload used there, one signal |
+| `Link` | connects two nodes: wires only (`DirectLink`), with registers (`StageLink`), with a register on `ready` (`S2mLink`), with flow control (`CtrlLink`) |
+| `Builder` | walks the links and **generates** registers, arbitration and Payload routing |
+
+In the code on the right: three nodes `n0, n1, n2` and two `StageLink`s. The logic of a stage is written in a `new nX.Area { ... }`: inside it a `Payload` converts implicitly to the signal that Payload has *at that node*, so `PROD := A * B` reads "at stage 0, PROD is A times B". Note that `C` is read only in stage 1 but written at node 0: nobody wired it through the link. The `Builder` does it: an `n1_C` register shows up in the Verilog. If no later stage read a Payload, it would not be carried forward: **you only pay for what you use**.
+
+The boundary with the outside world connects to a `Stream` with `node.driveFrom(stream) { (node, payload) => ... }` (input) and `node.driveTo(stream) { (payload, node) => ... }` (output), which also handle `valid` and `ready`. If they are not `Stream`s, drive `node.valid` and `node.ready` directly.
+
+A node's control signals follow the Stream conventions, and are created **only if somebody uses them** (if nobody reads `ready`, there is no back-pressure logic):
+
+| Signal | Meaning |
+|---|---|
+| `valid`, `ready`, `cancel` | writable: a transaction is present, downstream can accept, the transaction is being removed |
+| `isValid`, `isReady` | read-only (use them to *read* without creating logic) |
+| `isFiring` | `valid && ready && !cancel`: the transaction advances, **use it to update state** |
+| `isMoving` | `valid && (ready \|\| cancel)`: the node will be empty next cycle |
+
+A CPU needs more: `CtrlLink` is a stage that can stall, flush or forward:
+
+| Method | Effect |
+|---|---|
+| `haltWhen(c)` | stall: clears `up.ready` and `down.valid` |
+| `throwWhen(c)` | flush: drops the transaction (e.g. a taken branch) |
+| `duplicateWhen(c)` / `terminateWhen(c)` | replay the transaction / hide it from downstream |
+| `link.bypass(PAYLOAD) := v` | overrides a Payload between `up` and `down`: operand **forwarding** |
+
+Finally `StagePipeline`/`StageCtrlPipeline` create nodes and links for linear pipelines, indexed by stage number: moving an operation to another stage becomes changing an index (this is how VexiiRiscv turns unit placement into *configuration*).
+@@task
+The pipeline computes `a*b+c` over three nodes. Add a **fourth node** `n3` and a `StageLink` `l23`, plus a stage 2 that *saturates* the result at 1000 (new Payload `SAT`; use `when(SUM > 1000) { ... } otherwise { ... }`). The output must be `SAT` and the reference model in the test becomes `min(a*b+c, 1000)`. Look at which registers appear in the Verilog: `C` exists only between n0 and n1, `SUM` between n1 and n2, and so on.
+
+@@@@ lesson
+@@ id: spinalconfig
+@@ title: Generating RTL: SpinalConfig, names and assertions
+@@ section: Library
+@@theory
+`SpinalVerilog(Top())` uses the defaults. For a real project (the one you take to Vivado, to the ULX3S or to an ASIC flow) you change them with **`SpinalConfig`**, a case class of options:
+
+| Option | Effect |
+|---|---|
+| `mode = Verilog / SystemVerilog / VHDL` | generated language (`SystemVerilog` keeps the `assert`s) |
+| `targetDirectory = "hw/gen"` | output folder |
+| `oneFilePerComponent = true` | one file per component instead of a single file |
+| `defaultConfigForClockDomains = ClockDomainConfig(...)` | reset kind and polarity of **all** domains (`resetKind = SYNC/ASYNC`, `resetActiveLevel = LOW/HIGH`) |
+| `defaultClockDomainFrequency = FixedFrequency(25 MHz)` | known frequency: enables `Timeout(500 ms)` and the like |
+| `removePruned = true` | drop unused signals from the RTL |
+| `anonymSignalPrefix = "tmp"` | prefix of anonymous signals (`_zz_` by default) |
+| `setDefinitionName("name")` (on the component) | Verilog module name |
+
+You use it as `SpinalConfig(...).generate(Top())`, which returns a `SpinalReport` (with `toplevelName`, `printPruned()` to see what was removed…). In practice a project has **one** configuration object shared by generation and simulation (`SimConfig.withConfig(config)`), so the RTL and the tests use the same reset.
+
+**Names.** The Scala `val` names become RTL names, so naming things well helps debugging in GTKWave and Vivado. When needed: `sig.setName("name")`, `setPartialName`, `component.setName("u_fast")` for the instance. With `addAttribute("keep")` or `addAttribute("mark_debug", "true")` you pass attributes to the RTL (to keep a signal from being optimized away, or for Vivado's ILA). A signal nobody reads is *removed* anyway: attributes do not save it.
+
+**Hardware assertions and reports.** `assert(cond, "message", severity = NOTE|WARNING|ERROR|FAILURE)` and `report(Seq("x = ", x))` generate checks and prints **at simulation time** in the Verilog (you can see them in the generated file). Do not confuse them with the Scala `assert` on a plain Boolean, which runs at *elaboration* and checks your generator's parameters. A `FAILURE` severity stops the simulation.
+@@task
+The project generates SystemVerilog with a synchronous active-low reset, one file per component. Change the configuration so it produces: **Verilog**, **asynchronous active-high** reset, **a single file**, and the top renamed `blinky_top`. Look in the Verilog at how `always @(posedge clk ...)` and the use of `reset` change.
+

@@ -31,6 +31,28 @@ SimConfig.withWave.compile(Dut()).doSim { dut =>
 Il **runner locale** di questo tour esegue anche le simulazioni, se Verilator è installato. In questa pagina pubblicata vedi l'output reale della simulazione, ottenuto con Verilator 5.020.
 
 Un dettaglio che confonde all'inizio: subito dopo `waitSampling()` leggi i valori **campionati** dal fronte, cioè quelli di *prima* dell'aggiornamento dei registri. È la stessa vista che avrebbe un altro flip-flop del circuito. Quindi se il contatore valeva 3 e il fronte lo porta a 4, dopo `waitSampling()` leggi ancora 3; il 4 lo vedi al fronte successivo. Il modello di riferimento va scritto tenendone conto (la soluzione di questa lezione lo mostra).
+
+### Le API in dettaglio
+
+**Configurazione di `SimConfig`:** `withWave` (VCD), `withFstWave` (FST, più compatto), `withConfig(spinalConfig)` (usa la stessa configurazione dell'RTL), `allOptimisation`, `workspacePath("...")`, e il simulatore: `withVerilator` (default), `withIVerilog`, `withGhdl`, `withVCS`.
+
+| Accesso ai segnali | Significato |
+|---|---|
+| `b.toBoolean`, `x.toInt`, `x.toLong`, `x.toBigInt`, `e.toEnum` | **leggere** un valore |
+| `b #= true`, `x #= 42`, `x #= BigInt("0123", 16)`, `e #= Enum.s0` | **scrivere** un valore |
+| `x.randomize()` | valore casuale |
+| `x.simSetAll()` | tutti 1 (per tutti 0 usa `#= 0`) |
+
+| Stimoli sul clock domain | Significato |
+|---|---|
+| `cd.forkStimulus(period)` | genera clock e reset (tenuto per 16 periodi) |
+| `ClockDomain(dut.io.clk, dut.io.rst).forkStimulus(10)` | stimolo per un dominio pilotato da porte del top |
+| `cd.clockToggle()`, `risingEdge()`, `fallingEdge()` | clock a mano |
+| `cd.assertReset()` / `deassertReset()` | reset a mano |
+| `cd.forkSimSpeedPrinter(secondi)` | stampa i kilocicli al secondo |
+
+Per leggere dopo `waitSampling` lo stato campionato dal fronte e scrivere gli ingressi vale quanto detto: il simulatore bufferizza le scritture e le applica alla fine del *delta cycle*, evitando le gare tra testbench e design. `assert` Scala è il normale controllo del testbench; per le assertion *dell'hardware* vedi la lezione su `SpinalConfig`.
+
 @@task
 Il contatore modulo-N della lezione *Registri* è già incluso. Scrivi un test che:
 
@@ -152,6 +174,21 @@ E un comparatore:
 Lo schema "driver casuale + modello Scala + monitor + scoreboard" è lo stesso della verifica UVM, in un decimo delle righe. Con stalli casuali su entrambi i lati scopri i bug di handshake (dati persi o duplicati) che un test diretto non trova.
 
 Il driver ha anche un ritardo casuale tra un dato e l'altro (`transactionDelay`), per variare la pressione in ingresso.
+
+### Le API in dettaglio
+
+| Classe | Costruttore e parametri utili |
+|---|---|
+| `StreamDriver(stream, cd) { p => ...; true }` | la funzione riempie il payload e restituisce `true` se c'è un dato; `driver.transactionDelay = () => n` imposta la pausa tra dati; `setFactor(f)` regola la probabilità di `valid` |
+| `StreamDriver.queue(stream, cd)` | restituisce `(driver, coda)`: accodi funzioni `p => ...` da eseguire una per trasferimento |
+| `StreamDriver.fromIterable(stream, cd, valori)` | invia gli elementi di una lista |
+| `StreamReadyRandomizer(stream, cd)` | `ready` casuale; `setFactor(0.9f)`, `setFactorPeriodically(n)` per variare la pressione nel tempo |
+| `StreamMonitor(stream, cd) { p => }` | callback a ogni trasferimento (`valid && ready`) |
+| `FlowMonitor(flow, cd) { p => }` / `FlowDriver` | gli equivalenti per `Flow` (senza `ready`) |
+| `ScoreboardInOrder[T]()` | `pushRef(x)`, `pushDut(x)`; `check()` verifica subito, `checkEmptiness()` alla fine che le code siano vuote; il confronto è `==` (puoi usare `case class` Scala) |
+
+I tre fattori che rendono efficace il test sono *tutti casuali*: dati, ritardi del driver e `ready` del consumatore. Il seed del simulatore è stampato a ogni esecuzione (`Start ... test simulation with seed 765151890`), così un fallimento si può ricostruire. Per interfacce non `Stream` il metodo è lo stesso: un driver che rispetta il protocollo, un monitor, un modello.
+
 @@task
 Il filtro della lezione *Pipeline, FIFO e filtri* è incluso. Completa il test:
 
@@ -247,6 +284,1284 @@ object Main extends App {
 }
 
 @@@@ lesson
+@@ id: sim-thread
+@@ title: Simulazione: thread, callback e timeout
+@@ section: Simulazione
+@@ kind: esercizio
+@@ docs: Simulation — clock|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Simulation/clock.html
+@@ docs: Simulation — thread-fork|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Simulation/thread-fork.html
+@@ guide: §8 Generating RTL and simulating — Simulation reference
+@@theory
+La lezione base ha mostrato un test lineare. I test seri hanno **più attori concorrenti** (un produttore, un consumatore, un controllo di invarianti) e girano **molte volte** sullo stesso hardware. SpinalSim ha gli strumenti per entrambe le cose.
+
+**Compilare una volta, simulare molte.** La parte lenta è Verilator (secondi, o minuti per un SoC): `val compiled = SimConfig.withWave.compile(Dut())` la esegue una volta sola; poi `compiled.doSim("nome") { dut => ... }` lancia quanti test vuoi (ognuno con il suo file d'onda `nome.vcd`). `doSim` termina quando il thread principale ritorna; `doSimUntilVoid` solo quando qualcuno chiama `simSuccess()` o `simFailure()`.
+
+**Thread.** `fork { ... }` crea un thread di simulazione concorrente e restituisce un oggetto con `join()`. I thread non sono thread del sistema operativo che corrono in parallelo: sono coroutine che si passano la mano **solo quando aspettano** (`waitSampling`, `sleep`, `waitUntil`), quindi non servono lock, e il risultato è deterministico dato il seed. Nell'esempio il produttore e il consumatore sono due `fork`; il test finisce quando entrambi hanno terminato.
+
+**Attese.** Oltre a `cd.waitSampling(n)`:
+
+| API | Significato |
+|---|---|
+| `cd.waitSamplingWhere(cond)` | aspetta il primo fronte in cui `cond` è vera (è il modo giusto di attendere un handshake: `valid && ready`) |
+| `cd.waitSamplingWhere(timeout)(cond)` | idem, ma dà errore dopo `timeout` cicli |
+| `cd.waitRisingEdge()`, `waitFallingEdge()` | fronti grezzi del clock, anche con il reset attivo |
+| `waitUntil(cond)`, `sleep(t)` | su una condizione qualsiasi / per un tempo in unità di simulazione |
+
+**Callback invece di thread.** Controllare un'invariante a ogni ciclo non richiede un thread con un `while(true)`: `cd.onSamplings { ... }` registra codice che gira a ogni fronte attivo (esistono `onNextSampling`, `onRisingEdges`, `onSamplingWhile`…). Costa meno e non può "dimenticarsi" di aspettare.
+
+**Vedere dentro il DUT.** Per default il testbench vede solo i segnali dell'`io`. `sig.simPublic()` (nel componente) rende raggiungibile un segnale interno da `dut.sig`; lo stesso vale per le `Mem` (prossima lezione).
+
+**Timeout.** Un test che si blocca (un handshake mai completato) non deve girare per sempre: `SimTimeout(t)` lo fa fallire dopo `t` **unità di tempo** (con `forkStimulus(10)` un ciclo vale 10 unità, quindi 100000 cicli = `100000 * 10`).
+
+**Dettaglio importante:** le scritture `#=` vengono applicate alla fine del *delta cycle* corrente, non subito; e quando leggi un segnale subito dopo `waitSampling` vedi il valore **campionato dal fronte** (lezione base). Per questo un driver che imposta `valid` e poi chiama `waitSamplingWhere(ready)` funziona: il trasferimento è avvenuto in un fronte in cui entrambi erano alti.
+@@task
+Il test ha tre scenari con probabilità fisse. Aggiungi un **quarto scenario** "stalled": il consumatore è completamente fermo (`ready` sempre 0) per i primi 100 cicli, poi va alla massima velocità. Per farlo `popProb` deve diventare una funzione del ciclo (`Int => Double`): serve un contatore di cicli, che puoi aggiornare nella callback `onSamplings`. Verifica che l'occupazione massima raggiunga 4/4 e che nessun dato si perda.
+@@starter
+import spinal.core._
+import spinal.core.sim._
+import spinal.lib._
+import spinal.lib.sim._
+import scala.collection.mutable
+import scala.util.Random
+
+// a FIFO with a few internal signals made visible to the testbench
+case class FifoDut() extends Component {
+  val io = new Bundle {
+    val push = slave  Stream(UInt(8 bits))
+    val pop  = master Stream(UInt(8 bits))
+  }
+  val fifo = StreamFifo(UInt(8 bits), depth = 4)
+  fifo.io.push << io.push
+  io.pop       << fifo.io.pop
+  val occupancy = fifo.io.occupancy
+  occupancy.simPublic()                      // reachable from the testbench: dut.occupancy
+}
+
+object Main extends App {
+  // compile ONCE (Verilator is the slow part), then run as many independent tests as you like
+  val compiled = SimConfig.withWave.compile(FifoDut())
+
+  def runTest(name: String, pushProb: Double, popProb: Double, count: Int): Unit =
+    compiled.doSim(name) { dut =>
+      val cd = dut.clockDomain
+      cd.forkStimulus(10)
+      SimTimeout(100000 * 10)                 // time units: a hung test fails instead of running forever
+
+      dut.io.push.valid #= false
+      dut.io.pop.ready  #= false
+      val sent     = mutable.Queue[Int]()     // what the producer pushed (the reference model)
+      var received = 0
+      var maxOcc   = 0
+
+      // thread 1: producer
+      val producer = fork {
+        for (i <- 0 until count) {
+          while (Random.nextDouble() > pushProb) cd.waitSampling()     // random pause
+          val v = Random.nextInt(256)
+          dut.io.push.valid   #= true
+          dut.io.push.payload #= v
+          sent.enqueue(v)
+          cd.waitSamplingWhere(dut.io.push.ready.toBoolean)           // transfer happens when valid && ready
+          dut.io.push.valid #= false
+        }
+      }
+      // thread 2: consumer
+      val consumer = fork {
+        while (received < count) {
+          dut.io.pop.ready #= (Random.nextDouble() < popProb)
+          cd.waitSampling()
+          if (dut.io.pop.valid.toBoolean && dut.io.pop.ready.toBoolean) {
+            val exp = sent.dequeue()
+            assert(dut.io.pop.payload.toInt == exp, s"data ${dut.io.pop.payload.toInt}, expected $exp")
+            received += 1
+          }
+        }
+      }
+      // callback (no thread needed): invariant checked at every clock edge
+      cd.onSamplings {
+        maxOcc = maxOcc max dut.occupancy.toInt
+        assert(dut.occupancy.toInt <= 4, "FIFO over capacity")
+      }
+
+      producer.join()
+      consumer.join()
+      println(f"$name%-14s: $received items, max occupancy $maxOcc/4, ${simTime() / 10} cycles")
+    }
+
+  runTest("fast-producer", pushProb = 0.9, popProb = 0.3, count = 200)   // the FIFO fills up
+  runTest("fast-consumer", pushProb = 0.3, popProb = 0.9, count = 200)   // the FIFO stays almost empty
+  runTest("balanced",      pushProb = 0.6, popProb = 0.6, count = 200)
+}
+@@solution
+import spinal.core._
+import spinal.core.sim._
+import spinal.lib._
+import spinal.lib.sim._
+import scala.collection.mutable
+import scala.util.Random
+
+// a FIFO with a few internal signals made visible to the testbench
+case class FifoDut() extends Component {
+  val io = new Bundle {
+    val push = slave  Stream(UInt(8 bits))
+    val pop  = master Stream(UInt(8 bits))
+  }
+  val fifo = StreamFifo(UInt(8 bits), depth = 4)
+  fifo.io.push << io.push
+  io.pop       << fifo.io.pop
+  val occupancy = fifo.io.occupancy
+  occupancy.simPublic()                      // reachable from the testbench: dut.occupancy
+}
+
+object Main extends App {
+  // compile ONCE (Verilator is the slow part), then run as many independent tests as you like
+  val compiled = SimConfig.withWave.compile(FifoDut())
+
+  def runTest(name: String, pushProb: Double, popProb: Int => Double, count: Int): Unit =
+    compiled.doSim(name) { dut =>
+      val cd = dut.clockDomain
+      cd.forkStimulus(10)
+      SimTimeout(100000 * 10)                 // time units: a hung test fails instead of running forever
+
+      dut.io.push.valid #= false
+      dut.io.pop.ready  #= false
+      val sent     = mutable.Queue[Int]()     // what the producer pushed (the reference model)
+      var received = 0
+      var maxOcc   = 0
+      var cycle    = 0                        // cycles since the start of the test
+
+      // thread 1: producer
+      val producer = fork {
+        for (i <- 0 until count) {
+          while (Random.nextDouble() > pushProb) cd.waitSampling()     // random pause
+          val v = Random.nextInt(256)
+          dut.io.push.valid   #= true
+          dut.io.push.payload #= v
+          sent.enqueue(v)
+          cd.waitSamplingWhere(dut.io.push.ready.toBoolean)           // transfer happens when valid && ready
+          dut.io.push.valid #= false
+        }
+      }
+      // thread 2: consumer
+      val consumer = fork {
+        while (received < count) {
+          dut.io.pop.ready #= (Random.nextDouble() < popProb(cycle))
+          cd.waitSampling()
+          if (dut.io.pop.valid.toBoolean && dut.io.pop.ready.toBoolean) {
+            val exp = sent.dequeue()
+            assert(dut.io.pop.payload.toInt == exp, s"data ${dut.io.pop.payload.toInt}, expected $exp")
+            received += 1
+          }
+        }
+      }
+      // callback (no thread needed): invariant checked at every clock edge
+      cd.onSamplings {
+        cycle += 1
+        maxOcc = maxOcc max dut.occupancy.toInt
+        assert(dut.occupancy.toInt <= 4, "FIFO over capacity")
+      }
+
+      producer.join()
+      consumer.join()
+      println(f"$name%-14s: $received items, max occupancy $maxOcc/4, ${simTime() / 10} cycles")
+    }
+
+  runTest("fast-producer", pushProb = 0.9, popProb = _ => 0.3, count = 200)   // the FIFO fills up
+  runTest("fast-consumer", pushProb = 0.3, popProb = _ => 0.9, count = 200)   // the FIFO stays almost empty
+  runTest("balanced",      pushProb = 0.6, popProb = _ => 0.6, count = 200)
+  // the consumer is completely stalled for 100 cycles, then drains at full speed
+  runTest("stalled",       pushProb = 0.9, popProb = c => if (c < 100) 0.0 else 1.0, count = 50)
+}
+
+@@@@ lesson
+@@ id: sim-apb
+@@ title: Simulare un bus: Apb3Driver e accesso diretto alle memorie
+@@ section: Simulazione
+@@ kind: esercizio
+@@ docs: Simulation — memory|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Simulation/signal.html
+@@ guide: §8 Generating RTL and simulating — Simulation reference
+@@theory
+Per verificare una periferica a registri non vuoi pilotare `PSEL/PENABLE/PWDATA` a mano: `spinal.lib.bus.amba3.apb.sim.Apb3Driver` fa il protocollo per te.
+
+```scala
+val apb = Apb3Driver(dut.io.apb, dut.clockDomain)
+apb.write(0x004, 0xCAFE)          // bloccante: ritorna quando la transazione è completa
+val v = apb.read(0x004)           // restituisce un BigInt
+```
+
+`read` e `write` **consumano cicli di clock** (APB ha una fase di setup e una di accesso, e se `PREADY` è basso il driver aspetta): il tempo simulato avanza davvero, e questo ti servirà nella co-simulazione. Esistono equivalenti nei pacchetti `...sim` degli altri bus: `AxiLite4Driver` per AXI4-Lite, `Axi4Master` e `AxiMemorySim` (un modello di memoria che fa da slave AXI4) per AXI4, `BmbDriver`/`BmbMemoryAgent` per BMB; e `Apb3Monitor` per osservare un bus senza pilotarlo.
+
+**Il "backdoor" sulle memorie.** Caricare 64 parole in una RAM attraverso il bus costa 64 transazioni. Quando il caricamento non è ciò che stai verificando, puoi scrivere direttamente nel modello:
+
+```scala
+val ram = Mem(Bits(32 bits), 64)
+ram.simPublic()                       // nel componente
+...
+dut.ram.setBigInt(i, BigInt(1234))    // nel test: nessun ciclo di clock
+dut.ram.getBigInt(i)                  // lettura diretta
+```
+
+Questo è il meccanismo con cui si precarica una memoria di programma (la prossima lezione lo usa concettualmente) o si controlla il contenuto finale. Attenzione al *tempo*: una scrittura via bus avviene al fronte **dopo** la fine della transazione, quindi prima di sbirciare con `getBigInt` bisogna aspettare un `waitSampling()` (il test lo fa).
+
+Lo schema di verifica di una periferica diventa: **modello Scala del registro** (un `Array`, una `Map`), **traffico casuale** (letture e scritture mescolate), **confronto** a ogni lettura. È lo stesso schema "driver + modello + checker" della lezione sugli Stream, con il bus come interfaccia.
+
+Se la periferica è documentata con RegIf, puoi anche generare i test dagli stessi offset del `.h`: gli indirizzi non vanno scritti due volte.
+@@task
+Il test verifica già registri, backdoor e scrittura+backdoor. Aggiungi un **quarto controllo con traffico casuale**: 500 operazioni, ciascuna scelta a caso tra scrittura di una parola della RAM, lettura di una parola (confrontata con un modello `Array[Int]`) e scrittura+lettura del registro `scratch` (`0x004`). Se vuoi provare che il test funziona, introduci un bug nel DUT (per esempio scambia due indirizzi) e osserva il messaggio dell'`assert`.
+@@starter
+import spinal.core._
+import spinal.core.sim._
+import spinal.lib._
+import spinal.lib.bus.amba3.apb._
+import spinal.lib.bus.amba3.apb.sim.Apb3Driver
+
+// A small RAM seen through APB: 0x000 = ID (RO), 0x004 = scratch (RW), 0x100.. = 64 words of memory
+case class ApbRam() extends Component {
+  val io = new Bundle { val apb = slave(Apb3(Apb3Config(addressWidth = 10, dataWidth = 32))) }
+  val bus = Apb3SlaveFactory(io.apb)
+  bus.read(B"32'hC0DE0001", address = 0x000)
+  bus.createReadAndWrite(Bits(32 bits), address = 0x004) init(0)
+  val ram = Mem(Bits(32 bits), 64)
+  ram.simPublic()                                           // the testbench can peek and poke it
+  bus.writeMemWordAligned(ram, 0x100)
+  bus.readSyncMemWordAligned(ram, 0x100)
+}
+
+object Main extends App {
+  SimConfig.withWave.compile(ApbRam()).doSim { dut =>
+    val cd  = dut.clockDomain
+    cd.forkStimulus(10)
+    val apb = Apb3Driver(dut.io.apb, cd)            // read(addr) / write(addr, data), blocking
+    cd.waitSampling(2)
+
+    // 1) registers
+    assert(apb.read(0x000) == BigInt("C0DE0001", 16), "wrong ID")
+    apb.write(0x004, 0xCAFE)
+    assert(apb.read(0x004) == 0xCAFE, "scratch")
+
+    // 2) "backdoor": preload the RAM directly, with no bus traffic, then read it through the bus
+    for (i <- 0 until 64) dut.ram.setBigInt(i, BigInt(i * 1000))
+    val bad = (0 until 64).count(i => apb.read(0x100 + 4 * i) != BigInt(i * 1000))
+    assert(bad == 0, s"$bad words wrong through the bus")
+
+    // 3) the other way round: write through the bus, check with the backdoor
+    val rnd = new scala.util.Random(1)
+    val ref = Array.fill(64)(rnd.nextInt() & 0x7FFFFFFF)
+    for (i <- 0 until 64) apb.write(0x100 + 4 * i, ref(i))
+    cd.waitSampling()                      // the last write lands on the next edge: wait before peeking
+    for (i <- 0 until 64) assert(dut.ram.getBigInt(i) == BigInt(ref(i)), s"word $i")
+
+    println("ok: registers, backdoor load (64 words), bus write + backdoor check")
+  }
+}
+@@solution
+import spinal.core._
+import spinal.core.sim._
+import spinal.lib._
+import spinal.lib.bus.amba3.apb._
+import spinal.lib.bus.amba3.apb.sim.Apb3Driver
+
+// A small RAM seen through APB: 0x000 = ID (RO), 0x004 = scratch (RW), 0x100.. = 64 words of memory
+case class ApbRam() extends Component {
+  val io = new Bundle { val apb = slave(Apb3(Apb3Config(addressWidth = 10, dataWidth = 32))) }
+  val bus = Apb3SlaveFactory(io.apb)
+  bus.read(B"32'hC0DE0001", address = 0x000)
+  bus.createReadAndWrite(Bits(32 bits), address = 0x004) init(0)
+  val ram = Mem(Bits(32 bits), 64)
+  ram.simPublic()                                           // the testbench can peek and poke it
+  bus.writeMemWordAligned(ram, 0x100)
+  bus.readSyncMemWordAligned(ram, 0x100)
+}
+
+object Main extends App {
+  SimConfig.withWave.compile(ApbRam()).doSim { dut =>
+    val cd  = dut.clockDomain
+    cd.forkStimulus(10)
+    val apb = Apb3Driver(dut.io.apb, cd)            // read(addr) / write(addr, data), blocking
+    cd.waitSampling(2)
+
+    // 1) registers
+    assert(apb.read(0x000) == BigInt("C0DE0001", 16), "wrong ID")
+    apb.write(0x004, 0xCAFE)
+    assert(apb.read(0x004) == 0xCAFE, "scratch")
+
+    // 2) "backdoor": preload the RAM directly, with no bus traffic, then read it through the bus
+    for (i <- 0 until 64) dut.ram.setBigInt(i, BigInt(i * 1000))
+    val bad = (0 until 64).count(i => apb.read(0x100 + 4 * i) != BigInt(i * 1000))
+    assert(bad == 0, s"$bad words wrong through the bus")
+
+    // 3) the other way round: write through the bus, check with the backdoor
+    val rnd = new scala.util.Random(1)
+    val ref = Array.fill(64)(rnd.nextInt() & 0x7FFFFFFF)
+    for (i <- 0 until 64) apb.write(0x100 + 4 * i, ref(i))
+    cd.waitSampling()                      // the last write lands on the next edge: wait before peeking
+    for (i <- 0 until 64) assert(dut.ram.getBigInt(i) == BigInt(ref(i)), s"word $i")
+
+    // 4) random traffic against a Scala model (reads and writes mixed, scratch register included)
+    val model = ref.clone()
+    var scratch = BigInt(0xCAFE)
+    for (_ <- 0 until 500) {
+      val i = rnd.nextInt(64)
+      rnd.nextInt(3) match {
+        case 0 => val v = rnd.nextInt() & 0x7FFFFFFF; apb.write(0x100 + 4 * i, v); model(i) = v
+        case 1 => assert(apb.read(0x100 + 4 * i) == BigInt(model(i)), s"mem[$i]")
+        case 2 => val v = BigInt(rnd.nextInt() & 0x7FFFFFFF); apb.write(0x004, v); scratch = v
+                  assert(apb.read(0x004) == scratch, "scratch")
+      }
+    }
+
+    println("ok: registers, backdoor load (64 words), bus write + backdoor check, 500 random accesses")
+  }
+}
+
+@@@@ lesson
+@@ id: cosim-fw
+@@ title: Co-simulazione del firmware (1): CPU in Scala, periferiche in RTL
+@@ section: Co-simulazione firmware
+@@ kind: esercizio
+@@ docs: Simulation — introduction|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Simulation/introduction.html
+@@ docs: RISC-V GNU toolchain|https://github.com/riscv-collab/riscv-gnu-toolchain
+@@ guide: §8 Generating RTL and simulating — Simulate with SpinalSim
+@@theory
+**Co-simulazione** significa far girare **software vero** (il tuo firmware C, compilato con la toolchain RISC-V) su un modello dell'hardware, prima di avere la scheda. È il modo più rapido per trovare gli errori di *integrazione*: offset sbagliati nel `.h`, un registro di stato con il bit al posto sbagliato, un driver che non aspetta il flag `busy`. Esistono tre architetture, e conviene conoscerle tutte:
+
+| Architettura | CPU | Periferiche | Quando |
+|---|---|---|---|
+| **A. ISS nel testbench** (questa lezione) | interprete dell'ISA scritto in Scala (o Spike, QEMU…) | **RTL** in Verilator | verifichi le periferiche e i driver; veloce, la CPU non è l'oggetto del test |
+| **B. SoC completo in RTL** | VexiiRiscv / VexRiscv in RTL | RTL | verifichi anche la CPU e il sistema di memoria; il firmware è caricato nella RAM simulata (`Mem.setBigInt`, `$readmemh`, un loader ELF); più lento |
+| **C. Lock-step** | RTL | RTL | confronti istruzione per istruzione l'RTL con un modello di riferimento (tipicamente Spike): è l'approccio per verificare la CPU stessa, usato dai progetti della famiglia VexRiscv/NaxRiscv/VexiiRiscv (vedi i loro repository) |
+
+Qui facciamo la **A**, perché si capisce tutto ed è la più utile per chi scrive periferiche. Lo schema:
+
+```
+ firmware.elf ─▶ [ ISS RV32I in Scala ] ── load/store in 0x1000_0000.. ──▶ Apb3Driver ──▶ [ FwPeriph (RTL, Verilator) ]
+                       │  RAM del testbench                                                        │ tx, exit, irq
+                       └── 1 istruzione = 1 ciclo di clock (cd.waitSampling) ◀─────────────────────┘
+```
+
+L'ISS è una classe Scala (~100 righe) che esegue RV32I: fetch dalla RAM (un `Array[Byte]`), decodifica, esecuzione. Gli accessi a indirizzi `>= 0x10000000` non toccano la RAM: diventano **transazioni APB** sul DUT (`apb.read/write`). Il tempo è coerente perché ogni istruzione chiama `cd.waitSampling()` e le transazioni APB consumano cicli veri: un `while (UART_BUSY & 1)` nel firmware dura esattamente quanto dura il busy nell'RTL.
+
+La periferica `FwPeriph` (già inclusa, scritta con `Apb3SlaveFactory` come nelle lezioni precedenti) ha: `0x00` TXDATA (scrivere invia un byte; la linea resta *busy* 20 cicli), `0x04` STATUS (bit 0 = busy), `0x08` EXIT (il firmware scrive il codice d'uscita), `0x0C` MTIME (contatore libero), `0x10` MTIMECMP (usati nella lezione sugli interrupt).
+
+**Il firmware** è C normale, a registri mappati in memoria; per `-march=rv32i` non servono libc né `main` speciale:
+
+```c
+#define UART_TX    (*(volatile unsigned *)0x10000000)
+#define UART_BUSY  (*(volatile unsigned *)0x10000004)
+
+static void putc_(char c) {
+    while (UART_BUSY & 1) { }       // polling: aspetta la periferica
+    UART_TX = c;
+}
+static void puts_(const char *s) { while (*s) putc_(*s++); }
+
+int main(void) {
+    puts_("Hello from RV32I firmware\n");
+    /* ... fibonacci ... */
+    return 0;
+}
+```
+
+`volatile` è fondamentale: dice al compilatore che ogni accesso ha un effetto e non può essere eliminato né riordinato. Un piccolo `start.S` imposta lo stack, chiama `main` e scrive il valore di ritorno nel registro EXIT; un linker script mette `.text` all'indirizzo 0. La compilazione:
+
+```bash
+riscv64-unknown-elf-gcc -march=rv32i -mabi=ilp32 -Os -nostdlib -ffreestanding \
+    -T link.ld start.S hello.c -o hello.elf -lgcc
+riscv64-unknown-elf-objcopy -O binary hello.elf hello.bin    # immagine grezza, a partire da 0x0
+```
+
+Il `.bin` (140 parole di 32 bit) è già incorporato nel codice a destra come `Firmware.hello`: in un tuo progetto lo leggeresti da file (`Files.readAllBytes`) invece di incollarlo. Nota `-lgcc`: `%` e `/` su `unsigned` non hanno istruzione in RV32I (manca l'estensione M) e il compilatore le sostituisce con funzioni di `libgcc`, che girano sull'ISS come qualunque altro codice.
+
+**I monitor.** Il byte inviato sulla "linea" e il codice d'uscita si osservano con `FlowMonitor` sulle uscite `Flow` del DUT: raccolgono i byte in una `StringBuilder` che alla fine stampiamo, così il test mostra l'output della console del firmware proprio come lo vedresti su una seriale.
+@@task
+Il testbench ha già clock, driver APB, monitor della console e dell'exit. Mancano i due pezzi che *collegano* la CPU al DUT:
+
+1. un oggetto `Mmio` (`read(addr)` e `write(addr, v)`) che inoltra gli accessi MMIO a `apb.read` / `apb.write` (usa `addr & 0xFF` come offset e attenzione al segno: `BigInt(v.toLong & 0xFFFFFFFFL)`);
+2. la creazione di `new Rv32i(ramBytes = 16 * 1024, mmio = ..., tick = () => cd.waitSampling())`, il caricamento con `loadWords(Firmware.hello)` e un ciclo `while (exitCode.isEmpty) cpu.step()` (con un limite di sicurezza sul numero di istruzioni).
+
+Alla fine stampa il numero di istruzioni e di cicli (`simTime()` è in unità di simulazione, dieci per ciclo) e verifica che l'output inizi con `Hello from RV32I firmware` e che il codice d'uscita sia 0.
+@@starter
+import spinal.core._
+import spinal.core.sim._
+import spinal.lib._
+import spinal.lib.bus.amba3.apb._
+import spinal.lib.bus.amba3.apb.sim.Apb3Driver
+import spinal.lib.sim.FlowMonitor
+import scala.collection.mutable.ArrayBuffer
+case class FwPeriph() extends Component {
+  val io = new Bundle {
+    val apb  = slave(Apb3(Apb3Config(addressWidth = 8, dataWidth = 32)))
+    val tx   = master(Flow(Bits(8 bits)))     // byte "sent on the wire"
+    val exit = master(Flow(Bits(32 bits)))    // firmware says: I'm done
+    val irq  = out Bool()
+  }
+  val bus = Apb3SlaveFactory(io.apb)
+
+  // 0x00 TXDATA (W): a write sends a byte; the "line" stays busy for 20 cycles
+  val busyCnt = Reg(UInt(5 bits)) init(0)
+  val busy    = busyCnt =/= 0
+  when(busy) { busyCnt := busyCnt - 1 }
+  val txWrite = bus.createAndDriveFlow(Bits(8 bits), address = 0x00)
+  when(txWrite.valid) { busyCnt := 20 }
+  io.tx << txWrite
+  // 0x04 STATUS (R): bit 0 = busy
+  bus.read(busy, address = 0x04, bitOffset = 0)
+  // 0x08 EXIT (W)
+  io.exit << bus.createAndDriveFlow(Bits(32 bits), address = 0x08)
+  // 0x0C MTIME (R): free-running counter
+  val mtime = Reg(UInt(32 bits)) init(0)
+  mtime := mtime + 1
+  bus.read(mtime, address = 0x0C)
+  // 0x10 MTIMECMP (RW): irq while mtime >= mtimecmp
+  val cmp = bus.createReadWrite(UInt(32 bits), address = 0x10) init(U"32'hFFFFFFFF")
+  io.irq := mtime >= cmp
+}
+
+// ---- memory seen by the CPU: RAM in the testbench + MMIO forwarded to the RTL ----
+trait Mmio {
+  def read(addr: Int): Int
+  def write(addr: Int, value: Int): Unit
+}
+
+class Rv32i(ramBytes: Int, mmio: Mmio, tick: () => Unit) {
+  val ram = new Array[Byte](ramBytes)
+  val x   = new Array[Int](32)
+  var pc  = 0
+  var retired = 0L
+
+  def loadWords(words: Array[Int]): Unit =
+    for ((w, i) <- words.zipWithIndex; b <- 0 until 4) ram(i * 4 + b) = (w >>> (8 * b)).toByte
+
+  private def isMmio(a: Int) = (a >>> 28) == 1          // 0x1000_0000 and up
+  private def ramRead(a: Int, n: Int): Int =
+    (0 until n).foldLeft(0)((acc, i) => acc | ((ram(a + i) & 0xFF) << (8 * i)))
+  private def ramWrite(a: Int, n: Int, v: Int): Unit =
+    for (i <- 0 until n) ram(a + i) = (v >>> (8 * i)).toByte
+
+  private def load(a: Int, f3: Int): Int =
+    if (isMmio(a)) mmio.read(a)
+    else f3 match {
+      case 0 => ramRead(a, 1).toByte.toInt          // lb
+      case 1 => ramRead(a, 2).toShort.toInt         // lh
+      case 2 => ramRead(a, 4)                       // lw
+      case 4 => ramRead(a, 1)                       // lbu
+      case 5 => ramRead(a, 2)                       // lhu
+    }
+  private def store(a: Int, f3: Int, v: Int): Unit =
+    if (isMmio(a)) mmio.write(a, v) else ramWrite(a, 1 << f3, v)
+
+  def step(): Unit = {
+    val ins = ramRead(pc, 4)
+    val opc = ins & 0x7F
+    val rd  = (ins >> 7) & 31
+    val f3  = (ins >> 12) & 7
+    val a   = x((ins >> 15) & 31)
+    val b   = x((ins >> 20) & 31)
+    val immI = ins >> 20
+    val immS = ((ins >> 25) << 5) | ((ins >> 7) & 31)
+    val immB = ((ins >> 31) << 12) | (((ins >> 7) & 1) << 11) | (((ins >> 25) & 0x3F) << 5) | (((ins >> 8) & 0xF) << 1)
+    val immU = ins & 0xFFFFF000
+    val immJ = ((ins >> 31) << 20) | (ins & 0xFF000) | (((ins >> 20) & 1) << 11) | (((ins >> 21) & 0x3FF) << 1)
+    val alt  = (ins >>> 30) & 1                      // bit 30: sub / sra / srai
+    var next = pc + 4
+    var res  = 0
+    var wr   = false
+
+    def alu(f3: Int, a: Int, b: Int, alt: Int): Int = f3 match {
+      case 0 => if (alt == 1) a - b else a + b
+      case 1 => a << (b & 31)
+      case 2 => if (a < b) 1 else 0
+      case 3 => if (Integer.compareUnsigned(a, b) < 0) 1 else 0
+      case 4 => a ^ b
+      case 5 => if (alt == 1) a >> (b & 31) else a >>> (b & 31)
+      case 6 => a | b
+      case 7 => a & b
+    }
+
+    opc match {
+      case 0x37 => res = immU;       wr = true                                  // lui
+      case 0x17 => res = pc + immU;  wr = true                                  // auipc
+      case 0x6F => res = pc + 4; wr = true; next = pc + immJ                    // jal
+      case 0x67 => res = pc + 4; wr = true; next = (a + immI) & ~1              // jalr
+      case 0x63 =>                                                              // branches
+        val take = f3 match {
+          case 0 => a == b;  case 1 => a != b
+          case 4 => a < b;   case 5 => a >= b
+          case 6 => Integer.compareUnsigned(a, b) < 0
+          case 7 => Integer.compareUnsigned(a, b) >= 0
+        }
+        if (take) next = pc + immB
+      case 0x03 => res = load(a + immI, f3); wr = true                          // loads
+      case 0x23 => store(a + immS, f3, b)                                       // stores
+      case 0x13 => res = alu(f3, a, immI, if (f3 == 5) alt else 0); wr = true   // op-imm
+      case 0x33 => res = alu(f3, a, b, alt); wr = true                          // op
+      case 0x0F => ()                                                           // fence
+      case _    => sys.error(f"illegal instruction 0x$ins%08x at pc=0x$pc%x")
+    }
+    if (wr && rd != 0) x(rd) = res
+    pc = next
+    retired += 1
+    tick()                                    // one instruction = one clock cycle (at least)
+  }
+}
+
+// firmware: C compiled with riscv64-unknown-elf-gcc -march=rv32i -mabi=ilp32 -Os (see the text)
+object Firmware {
+  val hello: Array[Int] = Array(
+    0x00004137, 0x034000ef, 0x100002b7, 0x00828293, 0x00a2a023, 0x0000006f,
+    0x10000737, 0x00470713, 0x00072783, 0x0017f793, 0xfe079ce3, 0x100007b7,
+    0x00a7a023, 0x00008067, 0xfc010113, 0x02812c23, 0x02112e23, 0x02912a23,
+    0x03212823, 0x03312623, 0x03412423, 0x03512223, 0x03612023, 0x01712e23,
+    0x01812c23, 0x20c00413, 0x00044503, 0x0c051663, 0x22800413, 0x00044503,
+    0x0c051663, 0x00a00993, 0x00100a93, 0x00000a13, 0x00900b93, 0x00410913,
+    0x000a0493, 0x00000413, 0x00090c13, 0x00a00593, 0x00048513, 0x104000ef,
+    0x03050513, 0x00a90023, 0x00a00593, 0x00048513, 0x00048b13, 0x0a4000ef,
+    0x00140413, 0x00050493, 0x00190913, 0xfd6be8e3, 0xfff40413, 0x008c07b3,
+    0x0007c503, 0xf3dff0ef, 0xfe0418e3, 0x02000513, 0xf31ff0ef, 0xfff98993,
+    0x015a07b3, 0x000a8a13, 0x04099c63, 0x00a00513, 0xf19ff0ef, 0x03c12083,
+    0x03812403, 0x03412483, 0x03012903, 0x02c12983, 0x02812a03, 0x02412a83,
+    0x02012b03, 0x01c12b83, 0x01812c03, 0x00000513, 0x04010113, 0x00008067,
+    0x00140413, 0xeddff0ef, 0xf29ff06f, 0x00140413, 0xed1ff0ef, 0xf29ff06f,
+    0x00078a93, 0xf39ff06f, 0x06054063, 0x0605c663, 0x00058613, 0x00050593,
+    0xfff00513, 0x02060c63, 0x00100693, 0x00b67a63, 0x00c05863, 0x00161613,
+    0x00169693, 0xfeb66ae3, 0x00000513, 0x00c5e663, 0x40c585b3, 0x00d56533,
+    0x0016d693, 0x00165613, 0xfe0696e3, 0x00008067, 0x00008293, 0xfb5ff0ef,
+    0x00058513, 0x00028067, 0x40a00533, 0x00b04863, 0x40b005b3, 0xf9dff06f,
+    0x40b005b3, 0x00008293, 0xf91ff0ef, 0x40a00533, 0x00028067, 0x00008293,
+    0x0005ca63, 0x00054c63, 0xf79ff0ef, 0x00058513, 0x00028067, 0x40b005b3,
+    0xfe0558e3, 0x40a00533, 0xf61ff0ef, 0x40b00533, 0x00028067, 0x6c6c6548,
+    0x7266206f, 0x52206d6f, 0x49323356, 0x72696620, 0x7261776d, 0x00000a65,
+    0x3a626966, 0x00000020
+  )
+}
+
+object Main extends App {
+  SimConfig.withWave.compile(FwPeriph()).doSim { dut =>
+    val cd  = dut.clockDomain
+    cd.forkStimulus(period = 10)
+    val apb = Apb3Driver(dut.io.apb, cd)
+    cd.waitSampling(2)
+
+    // what the "UART wire" and the exit register see
+    val console  = new StringBuilder
+    var exitCode = Option.empty[Int]
+    FlowMonitor(dut.io.tx,   cd) { p => console.append(p.toInt.toChar) }
+    FlowMonitor(dut.io.exit, cd) { p => exitCode = Some(p.toLong.toInt) }
+
+    // TODO 1: an object implementing Mmio whose read/write turn into APB transactions (apb.read / apb.write)
+    // TODO 2: create the CPU with Rv32i(...), load Firmware.hello, and call cpu.step() until the firmware has written EXIT
+    println("TODO: connect the CPU to the bus")
+    cd.waitSampling(3)                       // let the last monitor callbacks run
+    print(console)
+  }
+}
+@@solution
+import spinal.core._
+import spinal.core.sim._
+import spinal.lib._
+import spinal.lib.bus.amba3.apb._
+import spinal.lib.bus.amba3.apb.sim.Apb3Driver
+import spinal.lib.sim.FlowMonitor
+import scala.collection.mutable.ArrayBuffer
+case class FwPeriph() extends Component {
+  val io = new Bundle {
+    val apb  = slave(Apb3(Apb3Config(addressWidth = 8, dataWidth = 32)))
+    val tx   = master(Flow(Bits(8 bits)))     // byte "sent on the wire"
+    val exit = master(Flow(Bits(32 bits)))    // firmware says: I'm done
+    val irq  = out Bool()
+  }
+  val bus = Apb3SlaveFactory(io.apb)
+
+  // 0x00 TXDATA (W): a write sends a byte; the "line" stays busy for 20 cycles
+  val busyCnt = Reg(UInt(5 bits)) init(0)
+  val busy    = busyCnt =/= 0
+  when(busy) { busyCnt := busyCnt - 1 }
+  val txWrite = bus.createAndDriveFlow(Bits(8 bits), address = 0x00)
+  when(txWrite.valid) { busyCnt := 20 }
+  io.tx << txWrite
+  // 0x04 STATUS (R): bit 0 = busy
+  bus.read(busy, address = 0x04, bitOffset = 0)
+  // 0x08 EXIT (W)
+  io.exit << bus.createAndDriveFlow(Bits(32 bits), address = 0x08)
+  // 0x0C MTIME (R): free-running counter
+  val mtime = Reg(UInt(32 bits)) init(0)
+  mtime := mtime + 1
+  bus.read(mtime, address = 0x0C)
+  // 0x10 MTIMECMP (RW): irq while mtime >= mtimecmp
+  val cmp = bus.createReadWrite(UInt(32 bits), address = 0x10) init(U"32'hFFFFFFFF")
+  io.irq := mtime >= cmp
+}
+
+// ---- memory seen by the CPU: RAM in the testbench + MMIO forwarded to the RTL ----
+trait Mmio {
+  def read(addr: Int): Int
+  def write(addr: Int, value: Int): Unit
+}
+
+class Rv32i(ramBytes: Int, mmio: Mmio, tick: () => Unit) {
+  val ram = new Array[Byte](ramBytes)
+  val x   = new Array[Int](32)
+  var pc  = 0
+  var retired = 0L
+
+  def loadWords(words: Array[Int]): Unit =
+    for ((w, i) <- words.zipWithIndex; b <- 0 until 4) ram(i * 4 + b) = (w >>> (8 * b)).toByte
+
+  private def isMmio(a: Int) = (a >>> 28) == 1          // 0x1000_0000 and up
+  private def ramRead(a: Int, n: Int): Int =
+    (0 until n).foldLeft(0)((acc, i) => acc | ((ram(a + i) & 0xFF) << (8 * i)))
+  private def ramWrite(a: Int, n: Int, v: Int): Unit =
+    for (i <- 0 until n) ram(a + i) = (v >>> (8 * i)).toByte
+
+  private def load(a: Int, f3: Int): Int =
+    if (isMmio(a)) mmio.read(a)
+    else f3 match {
+      case 0 => ramRead(a, 1).toByte.toInt          // lb
+      case 1 => ramRead(a, 2).toShort.toInt         // lh
+      case 2 => ramRead(a, 4)                       // lw
+      case 4 => ramRead(a, 1)                       // lbu
+      case 5 => ramRead(a, 2)                       // lhu
+    }
+  private def store(a: Int, f3: Int, v: Int): Unit =
+    if (isMmio(a)) mmio.write(a, v) else ramWrite(a, 1 << f3, v)
+
+  def step(): Unit = {
+    val ins = ramRead(pc, 4)
+    val opc = ins & 0x7F
+    val rd  = (ins >> 7) & 31
+    val f3  = (ins >> 12) & 7
+    val a   = x((ins >> 15) & 31)
+    val b   = x((ins >> 20) & 31)
+    val immI = ins >> 20
+    val immS = ((ins >> 25) << 5) | ((ins >> 7) & 31)
+    val immB = ((ins >> 31) << 12) | (((ins >> 7) & 1) << 11) | (((ins >> 25) & 0x3F) << 5) | (((ins >> 8) & 0xF) << 1)
+    val immU = ins & 0xFFFFF000
+    val immJ = ((ins >> 31) << 20) | (ins & 0xFF000) | (((ins >> 20) & 1) << 11) | (((ins >> 21) & 0x3FF) << 1)
+    val alt  = (ins >>> 30) & 1                      // bit 30: sub / sra / srai
+    var next = pc + 4
+    var res  = 0
+    var wr   = false
+
+    def alu(f3: Int, a: Int, b: Int, alt: Int): Int = f3 match {
+      case 0 => if (alt == 1) a - b else a + b
+      case 1 => a << (b & 31)
+      case 2 => if (a < b) 1 else 0
+      case 3 => if (Integer.compareUnsigned(a, b) < 0) 1 else 0
+      case 4 => a ^ b
+      case 5 => if (alt == 1) a >> (b & 31) else a >>> (b & 31)
+      case 6 => a | b
+      case 7 => a & b
+    }
+
+    opc match {
+      case 0x37 => res = immU;       wr = true                                  // lui
+      case 0x17 => res = pc + immU;  wr = true                                  // auipc
+      case 0x6F => res = pc + 4; wr = true; next = pc + immJ                    // jal
+      case 0x67 => res = pc + 4; wr = true; next = (a + immI) & ~1              // jalr
+      case 0x63 =>                                                              // branches
+        val take = f3 match {
+          case 0 => a == b;  case 1 => a != b
+          case 4 => a < b;   case 5 => a >= b
+          case 6 => Integer.compareUnsigned(a, b) < 0
+          case 7 => Integer.compareUnsigned(a, b) >= 0
+        }
+        if (take) next = pc + immB
+      case 0x03 => res = load(a + immI, f3); wr = true                          // loads
+      case 0x23 => store(a + immS, f3, b)                                       // stores
+      case 0x13 => res = alu(f3, a, immI, if (f3 == 5) alt else 0); wr = true   // op-imm
+      case 0x33 => res = alu(f3, a, b, alt); wr = true                          // op
+      case 0x0F => ()                                                           // fence
+      case _    => sys.error(f"illegal instruction 0x$ins%08x at pc=0x$pc%x")
+    }
+    if (wr && rd != 0) x(rd) = res
+    pc = next
+    retired += 1
+    tick()                                    // one instruction = one clock cycle (at least)
+  }
+}
+
+// firmware: C compiled with riscv64-unknown-elf-gcc -march=rv32i -mabi=ilp32 -Os (see the text)
+object Firmware {
+  val hello: Array[Int] = Array(
+    0x00004137, 0x034000ef, 0x100002b7, 0x00828293, 0x00a2a023, 0x0000006f,
+    0x10000737, 0x00470713, 0x00072783, 0x0017f793, 0xfe079ce3, 0x100007b7,
+    0x00a7a023, 0x00008067, 0xfc010113, 0x02812c23, 0x02112e23, 0x02912a23,
+    0x03212823, 0x03312623, 0x03412423, 0x03512223, 0x03612023, 0x01712e23,
+    0x01812c23, 0x20c00413, 0x00044503, 0x0c051663, 0x22800413, 0x00044503,
+    0x0c051663, 0x00a00993, 0x00100a93, 0x00000a13, 0x00900b93, 0x00410913,
+    0x000a0493, 0x00000413, 0x00090c13, 0x00a00593, 0x00048513, 0x104000ef,
+    0x03050513, 0x00a90023, 0x00a00593, 0x00048513, 0x00048b13, 0x0a4000ef,
+    0x00140413, 0x00050493, 0x00190913, 0xfd6be8e3, 0xfff40413, 0x008c07b3,
+    0x0007c503, 0xf3dff0ef, 0xfe0418e3, 0x02000513, 0xf31ff0ef, 0xfff98993,
+    0x015a07b3, 0x000a8a13, 0x04099c63, 0x00a00513, 0xf19ff0ef, 0x03c12083,
+    0x03812403, 0x03412483, 0x03012903, 0x02c12983, 0x02812a03, 0x02412a83,
+    0x02012b03, 0x01c12b83, 0x01812c03, 0x00000513, 0x04010113, 0x00008067,
+    0x00140413, 0xeddff0ef, 0xf29ff06f, 0x00140413, 0xed1ff0ef, 0xf29ff06f,
+    0x00078a93, 0xf39ff06f, 0x06054063, 0x0605c663, 0x00058613, 0x00050593,
+    0xfff00513, 0x02060c63, 0x00100693, 0x00b67a63, 0x00c05863, 0x00161613,
+    0x00169693, 0xfeb66ae3, 0x00000513, 0x00c5e663, 0x40c585b3, 0x00d56533,
+    0x0016d693, 0x00165613, 0xfe0696e3, 0x00008067, 0x00008293, 0xfb5ff0ef,
+    0x00058513, 0x00028067, 0x40a00533, 0x00b04863, 0x40b005b3, 0xf9dff06f,
+    0x40b005b3, 0x00008293, 0xf91ff0ef, 0x40a00533, 0x00028067, 0x00008293,
+    0x0005ca63, 0x00054c63, 0xf79ff0ef, 0x00058513, 0x00028067, 0x40b005b3,
+    0xfe0558e3, 0x40a00533, 0xf61ff0ef, 0x40b00533, 0x00028067, 0x6c6c6548,
+    0x7266206f, 0x52206d6f, 0x49323356, 0x72696620, 0x7261776d, 0x00000a65,
+    0x3a626966, 0x00000020
+  )
+}
+
+object Main extends App {
+  SimConfig.withWave.compile(FwPeriph()).doSim { dut =>
+    val cd  = dut.clockDomain
+    cd.forkStimulus(period = 10)
+    val apb = Apb3Driver(dut.io.apb, cd)
+    cd.waitSampling(2)
+
+    // what the "UART wire" and the exit register see
+    val console  = new StringBuilder
+    var exitCode = Option.empty[Int]
+    FlowMonitor(dut.io.tx,   cd) { p => console.append(p.toInt.toChar) }
+    FlowMonitor(dut.io.exit, cd) { p => exitCode = Some(p.toLong.toInt) }
+
+    // MMIO bridge: the firmware's loads and stores become APB transactions
+    val bridge = new Mmio {
+      def read(addr: Int): Int           = apb.read(BigInt(addr & 0xFF)).toInt
+      def write(addr: Int, v: Int): Unit = apb.write(BigInt(addr & 0xFF), BigInt(v.toLong & 0xFFFFFFFFL))
+    }
+
+    val cpu = new Rv32i(ramBytes = 16 * 1024, mmio = bridge, tick = () => cd.waitSampling())
+    cpu.loadWords(Firmware.hello)
+
+    val start = simTime()
+    while (exitCode.isEmpty && cpu.retired < 200000) cpu.step()
+    cd.waitSampling(3)                       // let the last monitor callbacks run
+    val cycles = (simTime() - start) / 10
+
+    print(console)
+    println(s"-- exit code ${exitCode.get}, ${cpu.retired} instructions, $cycles clock cycles")
+    assert(console.toString.startsWith("Hello from RV32I firmware"), "unexpected console output")
+    assert(exitCode.contains(0))
+  }
+}
+
+@@@@ lesson
+@@ id: cosim-irq
+@@ title: Co-simulazione del firmware (2): interrupt, tempo e CSR
+@@ section: Co-simulazione firmware
+@@ kind: esercizio
+@@ docs: RISC-V privileged spec|https://riscv.org/specifications/ratified/
+@@ guide: §8 Generating RTL and simulating — Simulation reference
+@@theory
+Il firmware della lezione precedente è *sincrono*: legge, scrive, aspetta. I problemi veri compaiono con gli **interrupt**: l'hardware interrompe il codice in un punto qualunque, il gestore modifica lo stato condiviso, e il tempo tra due eventi dipende dall'RTL. Un ISS che li ignora non può verificare nulla di questo, quindi lo estendiamo con il minimo della modalità macchina RISC-V.
+
+**Cosa serve all'ISS.**
+
+| Elemento | Ruolo |
+|---|---|
+| CSR `mstatus` (bit `MIE`=3, `MPIE`=7) | abilitazione globale; all'ingresso nel trap `MPIE ← MIE`, `MIE ← 0` |
+| CSR `mie` (bit `MTIE`=7) | abilita l'interrupt di timer |
+| CSR `mtvec`, `mepc`, `mcause` | indirizzo del gestore, pc salvato, causa (`0x80000007` = timer) |
+| istruzioni `csrrw/csrrs/csrrc` (+ forme con immediato) | lettura/scrittura atomica dei CSR |
+| `mret` | ritorno dal trap: `pc ← mepc`, `MIE ← MPIE` |
+| `wfi` | "aspetta un interrupt": l'ISS lascia scorrere il clock |
+| linea `irq` | letta dal DUT (`dut.io.irq.toBoolean`) **prima di ogni istruzione**: se `MIE && MTIE && irq`, si entra nel trap |
+
+L'ordine è quello della specifica: l'interrupt viene preso *tra due istruzioni*, `mepc` punta alla prossima istruzione da eseguire, il gestore finisce con `mret`. Il codice dell'ISS (a destra, `readCsr/writeCsr/trap`) è la traduzione quasi letterale di questa tabella.
+
+**Il lato firmware.** Il compilatore sa scrivere i gestori: `__attribute__((interrupt("machine")))` salva e ripristina i registri e termina con `mret`.
+
+```c
+volatile unsigned ticks;
+
+void __attribute__((interrupt("machine"), aligned(4))) timer_isr(void) {
+    ticks = ticks + 1;
+    MTIMECMP = MTIME + PERIOD;      // riarma: abbassa anche la linea irq
+}
+
+int main(void) {
+    asm volatile("csrw mtvec, %0" :: "r"(timer_isr));   // dove saltare
+    MTIMECMP = MTIME + PERIOD;                          // prima scadenza
+    asm volatile("csrw mie, %0" :: "r"(1 << 7));        // abilita il timer
+    asm volatile("csrsi mstatus, 8");                   // abilita gli interrupt
+    while (seen < 4) { asm volatile("wfi"); /* ... stampa quando ticks cambia ... */ }
+}
+```
+
+Si compila con `-march=rv32i_zicsr` (le istruzioni `csr*` sono in un'estensione a parte). `volatile` su `ticks` è obbligatorio: la variabile cambia "di nascosto" rispetto al flusso del `main`. Due classici errori che questa co-simulazione trova subito: dimenticare di riarmare `MTIMECMP` (l'interrupt scatta all'infinito) e una condizione di gara se il gestore e il `main` modificano la stessa variabile senza protezione.
+
+**La periferica.** `io.irq := mtime >= cmp`: un comparatore combinatorio, a livello (resta alto finché il firmware non sposta `cmp`). Se fosse a impulso l'ISS, che controlla la linea solo tra due istruzioni, potrebbe perderlo: ecco un motivo per cui il modello di tempo conta.
+
+**Verificare il tempo.** Con il clock comune si possono fare asserzioni che nessun test "funzionale" sul solo software può fare: ogni ingresso nel trap viene registrato (`trapCycles`) e il test controlla che il periodo sia quello programmato (`PERIOD = 300` cicli di `mtime`) più la latenza dell'ISS. Nel codice qui a destra l'output stampa i quattro `tick` come su una seriale; provare ad aumentare il carico del `main` (più `puts`) mostra come cambia la latenza.
+@@task
+Estendi il test con la **verifica temporale**:
+
+1. nell'ISS aggiungi `val trapCycles = ArrayBuffer[Long]()` e, in `trap(...)`, registra `simTime() / 10` (il ciclo di clock corrente);
+2. in `main` calcola le differenze tra ingressi successivi, stampa istanti e differenze, e verifica che ci siano almeno 4 ingressi e che ogni intervallo stia tra 300 e 340 cicli.
+
+Poi rispondi: l'intervallo risulta di **310** cicli, non 300. Da dove vengono i 10 cicli in più? (Suggerimento: il gestore riarma con `MTIME + PERIOD`: *quando* legge `MTIME`?) Come si scriverebbe il riarmo perché il periodo medio sia esattamente `PERIOD` senza deriva? (`MTIMECMP = MTIMECMP + PERIOD`: relativo alla scadenza precedente, non al tempo corrente.) Nota che il firmware qui è precompilato: per provare la modifica servono la toolchain e i comandi della teoria.
+@@starter
+import spinal.core._
+import spinal.core.sim._
+import spinal.lib._
+import spinal.lib.bus.amba3.apb._
+import spinal.lib.bus.amba3.apb.sim.Apb3Driver
+import spinal.lib.sim.FlowMonitor
+import scala.collection.mutable.ArrayBuffer
+case class FwPeriph() extends Component {
+  val io = new Bundle {
+    val apb  = slave(Apb3(Apb3Config(addressWidth = 8, dataWidth = 32)))
+    val tx   = master(Flow(Bits(8 bits)))     // byte "sent on the wire"
+    val exit = master(Flow(Bits(32 bits)))    // firmware says: I'm done
+    val irq  = out Bool()
+  }
+  val bus = Apb3SlaveFactory(io.apb)
+
+  // 0x00 TXDATA (W): a write sends a byte; the "line" stays busy for 20 cycles
+  val busyCnt = Reg(UInt(5 bits)) init(0)
+  val busy    = busyCnt =/= 0
+  when(busy) { busyCnt := busyCnt - 1 }
+  val txWrite = bus.createAndDriveFlow(Bits(8 bits), address = 0x00)
+  when(txWrite.valid) { busyCnt := 20 }
+  io.tx << txWrite
+  // 0x04 STATUS (R): bit 0 = busy
+  bus.read(busy, address = 0x04, bitOffset = 0)
+  // 0x08 EXIT (W)
+  io.exit << bus.createAndDriveFlow(Bits(32 bits), address = 0x08)
+  // 0x0C MTIME (R): free-running counter
+  val mtime = Reg(UInt(32 bits)) init(0)
+  mtime := mtime + 1
+  bus.read(mtime, address = 0x0C)
+  // 0x10 MTIMECMP (RW): irq while mtime >= mtimecmp
+  val cmp = bus.createReadWrite(UInt(32 bits), address = 0x10) init(U"32'hFFFFFFFF")
+  io.irq := mtime >= cmp
+}
+
+// ---- memory seen by the CPU: RAM in the testbench + MMIO forwarded to the RTL ----
+trait Mmio {
+  def read(addr: Int): Int
+  def write(addr: Int, value: Int): Unit
+}
+
+class Rv32i(ramBytes: Int, mmio: Mmio, irq: () => Boolean, tick: () => Unit) {
+  val ram = new Array[Byte](ramBytes)
+  val x   = new Array[Int](32)
+  var pc  = 0
+  var retired = 0L
+  // machine-mode CSRs: just what the firmware needs
+  var mstatus, mie, mtvec, mepc, mcause = 0     // mstatus.MIE = bit 3, MPIE = bit 7; mie.MTIE = bit 7
+  var waiting = false                          // after a wfi, until an interrupt arrives
+
+  def loadWords(words: Array[Int]): Unit =
+    for ((w, i) <- words.zipWithIndex; b <- 0 until 4) ram(i * 4 + b) = (w >>> (8 * b)).toByte
+
+  private def isMmio(a: Int) = (a >>> 28) == 1          // 0x1000_0000 and up
+  private def ramRead(a: Int, n: Int): Int =
+    (0 until n).foldLeft(0)((acc, i) => acc | ((ram(a + i) & 0xFF) << (8 * i)))
+  private def ramWrite(a: Int, n: Int, v: Int): Unit =
+    for (i <- 0 until n) ram(a + i) = (v >>> (8 * i)).toByte
+
+  private def load(a: Int, f3: Int): Int =
+    if (isMmio(a)) mmio.read(a)
+    else f3 match {
+      case 0 => ramRead(a, 1).toByte.toInt          // lb
+      case 1 => ramRead(a, 2).toShort.toInt         // lh
+      case 2 => ramRead(a, 4)                       // lw
+      case 4 => ramRead(a, 1)                       // lbu
+      case 5 => ramRead(a, 2)                       // lhu
+    }
+  private def store(a: Int, f3: Int, v: Int): Unit =
+    if (isMmio(a)) mmio.write(a, v) else ramWrite(a, 1 << f3, v)
+
+  private def readCsr(n: Int): Int = n match {
+    case 0x300 => mstatus
+    case 0x304 => mie
+    case 0x305 => mtvec
+    case 0x341 => mepc
+    case 0x342 => mcause
+    case 0x344 => if (irq()) 0x80 else 0                 // mip.MTIP follows the irq line
+    case _     => 0
+  }
+  private def writeCsr(n: Int, v: Int): Unit = n match {
+    case 0x300 => mstatus = v
+    case 0x304 => mie = v
+    case 0x305 => mtvec = v
+    case 0x341 => mepc = v
+    case 0x342 => mcause = v
+    case _     => ()
+  }
+
+  // trap entry: save pc, disable interrupts (MIE -> MPIE), jump to mtvec
+  private def trap(cause: Int, returnPc: Int): Unit = {
+    mepc = returnPc; mcause = cause
+    mstatus = (mstatus & ~0x88) | (if ((mstatus & 8) != 0) 0x80 else 0)   // MPIE <- MIE, MIE <- 0
+    pc = mtvec & ~3
+  }
+
+  def step(): Unit = {
+    val pending = (mstatus & 8) != 0 && (mie & 0x80) != 0 && irq()
+    if (pending) { waiting = false; trap(0x80000007, pc); tick(); return }
+    if (waiting) { tick(); return }                      // wfi: just let the clock run
+    val ins = ramRead(pc, 4)
+    val opc = ins & 0x7F
+    val rd  = (ins >> 7) & 31
+    val f3  = (ins >> 12) & 7
+    val a   = x((ins >> 15) & 31)
+    val b   = x((ins >> 20) & 31)
+    val immI = ins >> 20
+    val immS = ((ins >> 25) << 5) | ((ins >> 7) & 31)
+    val immB = ((ins >> 31) << 12) | (((ins >> 7) & 1) << 11) | (((ins >> 25) & 0x3F) << 5) | (((ins >> 8) & 0xF) << 1)
+    val immU = ins & 0xFFFFF000
+    val immJ = ((ins >> 31) << 20) | (ins & 0xFF000) | (((ins >> 20) & 1) << 11) | (((ins >> 21) & 0x3FF) << 1)
+    val alt  = (ins >>> 30) & 1                      // bit 30: sub / sra / srai
+    var next = pc + 4
+    var res  = 0
+    var wr   = false
+
+    def alu(f3: Int, a: Int, b: Int, alt: Int): Int = f3 match {
+      case 0 => if (alt == 1) a - b else a + b
+      case 1 => a << (b & 31)
+      case 2 => if (a < b) 1 else 0
+      case 3 => if (Integer.compareUnsigned(a, b) < 0) 1 else 0
+      case 4 => a ^ b
+      case 5 => if (alt == 1) a >> (b & 31) else a >>> (b & 31)
+      case 6 => a | b
+      case 7 => a & b
+    }
+
+    opc match {
+      case 0x37 => res = immU;       wr = true                                  // lui
+      case 0x17 => res = pc + immU;  wr = true                                  // auipc
+      case 0x6F => res = pc + 4; wr = true; next = pc + immJ                    // jal
+      case 0x67 => res = pc + 4; wr = true; next = (a + immI) & ~1              // jalr
+      case 0x63 =>                                                              // branches
+        val take = f3 match {
+          case 0 => a == b;  case 1 => a != b
+          case 4 => a < b;   case 5 => a >= b
+          case 6 => Integer.compareUnsigned(a, b) < 0
+          case 7 => Integer.compareUnsigned(a, b) >= 0
+        }
+        if (take) next = pc + immB
+      case 0x03 => res = load(a + immI, f3); wr = true                          // loads
+      case 0x23 => store(a + immS, f3, b)                                       // stores
+      case 0x13 => res = alu(f3, a, immI, if (f3 == 5) alt else 0); wr = true   // op-imm
+      case 0x33 => res = alu(f3, a, b, alt); wr = true                          // op
+      case 0x73 =>                                                              // system
+        if (f3 == 0) {
+          (ins >>> 20) match {
+            case 0x302 => mstatus = (mstatus & ~0x88) | ((mstatus >> 4) & 8) | 0x80; next = mepc   // mret
+            case 0x105 => waiting = true                                                         // wfi
+            case _     => sys.error(f"unsupported system instruction 0x$ins%08x at pc=0x$pc%x")
+          }
+        } else {                                                                // csrrw/s/c(i)
+          val csr = ins >>> 20
+          val src = if (f3 >= 4) (ins >> 15) & 31 else a
+          val old = readCsr(csr)
+          (f3 & 3) match {
+            case 1 => writeCsr(csr, src)
+            case 2 => if (((ins >> 15) & 31) != 0) writeCsr(csr, old | src)
+            case 3 => if (((ins >> 15) & 31) != 0) writeCsr(csr, old & ~src)
+          }
+          res = old; wr = true
+        }
+      case 0x0F => ()                                                           // fence
+      case _    => sys.error(f"illegal instruction 0x$ins%08x at pc=0x$pc%x")
+    }
+    if (wr && rd != 0) x(rd) = res
+    pc = next
+    retired += 1
+    tick()                                    // one instruction = one clock cycle (at least)
+  }
+}
+
+// firmware: C compiled with riscv64-unknown-elf-gcc -march=rv32i -mabi=ilp32 -Os (see the text)
+object Firmware {
+  val timer: Array[Int] = Array(
+    0x00004137, 0x070000ef, 0x100002b7, 0x00828293, 0x00a2a023, 0x0000006f,
+    0x10000737, 0x00470713, 0x00072783, 0x0017f793, 0xfe079ce3, 0x100007b7,
+    0x00a7a023, 0x00008067, 0xff010113, 0x00e12623, 0x00f12423, 0x14c02783,
+    0x00178793, 0x14f02623, 0x100007b7, 0x00c7a703, 0x100007b7, 0x12c70713,
+    0x00e7a823, 0x00c12703, 0x00812783, 0x01010113, 0x30200073, 0xfe010113,
+    0x00812c23, 0x00112e23, 0x00912a23, 0x01212823, 0x01312623, 0x13800413,
+    0x00044503, 0x04051c63, 0x03800793, 0x30579073, 0x100007b7, 0x00c7a703,
+    0x100007b7, 0x12c70713, 0x00e7a823, 0x08000793, 0x30479073, 0x30046073,
+    0x00000493, 0x00300993, 0x0299f863, 0x01c12083, 0x01812403, 0x01412483,
+    0x01012903, 0x00c12983, 0x00700513, 0x02010113, 0x00008067, 0x00140413,
+    0xf29ff0ef, 0xf9dff06f, 0x10500073, 0x14c02783, 0xfe978ce3, 0x14c02483,
+    0x14400413, 0x00044503, 0x00051e63, 0x03048513, 0x0ff57513, 0xefdff0ef,
+    0x00a00513, 0xef5ff0ef, 0xfa1ff06f, 0x00140413, 0xee9ff0ef, 0xfd9ff06f,
+    0x656d6974, 0x65642072, 0x000a6f6d, 0x6b636974, 0x00000020
+  )
+}
+
+object Main extends App {
+  SimConfig.withWave.compile(FwPeriph()).doSim { dut =>
+    val cd  = dut.clockDomain
+    cd.forkStimulus(period = 10)
+    val apb = Apb3Driver(dut.io.apb, cd)
+    cd.waitSampling(2)
+
+    // what the "UART wire" and the exit register see
+    val console  = new StringBuilder
+    var exitCode = Option.empty[Int]
+    FlowMonitor(dut.io.tx,   cd) { p => console.append(p.toInt.toChar) }
+    FlowMonitor(dut.io.exit, cd) { p => exitCode = Some(p.toLong.toInt) }
+
+    // MMIO bridge: the firmware's loads and stores become APB transactions
+    val bridge = new Mmio {
+      def read(addr: Int): Int           = apb.read(BigInt(addr & 0xFF)).toInt
+      def write(addr: Int, v: Int): Unit = apb.write(BigInt(addr & 0xFF), BigInt(v.toLong & 0xFFFFFFFFL))
+    }
+
+    val cpu = new Rv32i(ramBytes = 16 * 1024, mmio = bridge, irq = () => dut.io.irq.toBoolean, tick = () => cd.waitSampling())
+    cpu.loadWords(Firmware.timer)
+
+    val start = simTime()
+    while (exitCode.isEmpty && cpu.retired < 200000) cpu.step()
+    cd.waitSampling(3)                       // let the last monitor callbacks run
+    val cycles = (simTime() - start) / 10
+
+    print(console)
+    println(s"-- exit code ${exitCode.get}, ${cpu.retired} instructions, $cycles clock cycles")
+    assert(console.toString.startsWith("timer demo"), "unexpected console output")
+    assert(exitCode.contains(7))
+  }
+}
+@@solution
+import spinal.core._
+import spinal.core.sim._
+import spinal.lib._
+import spinal.lib.bus.amba3.apb._
+import spinal.lib.bus.amba3.apb.sim.Apb3Driver
+import spinal.lib.sim.FlowMonitor
+import scala.collection.mutable.ArrayBuffer
+case class FwPeriph() extends Component {
+  val io = new Bundle {
+    val apb  = slave(Apb3(Apb3Config(addressWidth = 8, dataWidth = 32)))
+    val tx   = master(Flow(Bits(8 bits)))     // byte "sent on the wire"
+    val exit = master(Flow(Bits(32 bits)))    // firmware says: I'm done
+    val irq  = out Bool()
+  }
+  val bus = Apb3SlaveFactory(io.apb)
+
+  // 0x00 TXDATA (W): a write sends a byte; the "line" stays busy for 20 cycles
+  val busyCnt = Reg(UInt(5 bits)) init(0)
+  val busy    = busyCnt =/= 0
+  when(busy) { busyCnt := busyCnt - 1 }
+  val txWrite = bus.createAndDriveFlow(Bits(8 bits), address = 0x00)
+  when(txWrite.valid) { busyCnt := 20 }
+  io.tx << txWrite
+  // 0x04 STATUS (R): bit 0 = busy
+  bus.read(busy, address = 0x04, bitOffset = 0)
+  // 0x08 EXIT (W)
+  io.exit << bus.createAndDriveFlow(Bits(32 bits), address = 0x08)
+  // 0x0C MTIME (R): free-running counter
+  val mtime = Reg(UInt(32 bits)) init(0)
+  mtime := mtime + 1
+  bus.read(mtime, address = 0x0C)
+  // 0x10 MTIMECMP (RW): irq while mtime >= mtimecmp
+  val cmp = bus.createReadWrite(UInt(32 bits), address = 0x10) init(U"32'hFFFFFFFF")
+  io.irq := mtime >= cmp
+}
+
+// ---- memory seen by the CPU: RAM in the testbench + MMIO forwarded to the RTL ----
+trait Mmio {
+  def read(addr: Int): Int
+  def write(addr: Int, value: Int): Unit
+}
+
+class Rv32i(ramBytes: Int, mmio: Mmio, irq: () => Boolean, tick: () => Unit) {
+  val ram = new Array[Byte](ramBytes)
+  val x   = new Array[Int](32)
+  var pc  = 0
+  var retired = 0L
+  // machine-mode CSRs: just what the firmware needs
+  var mstatus, mie, mtvec, mepc, mcause = 0     // mstatus.MIE = bit 3, MPIE = bit 7; mie.MTIE = bit 7
+  val trapCycles = ArrayBuffer[Long]()         // clock cycle of every interrupt entry
+  var waiting = false                          // after a wfi, until an interrupt arrives
+
+  def loadWords(words: Array[Int]): Unit =
+    for ((w, i) <- words.zipWithIndex; b <- 0 until 4) ram(i * 4 + b) = (w >>> (8 * b)).toByte
+
+  private def isMmio(a: Int) = (a >>> 28) == 1          // 0x1000_0000 and up
+  private def ramRead(a: Int, n: Int): Int =
+    (0 until n).foldLeft(0)((acc, i) => acc | ((ram(a + i) & 0xFF) << (8 * i)))
+  private def ramWrite(a: Int, n: Int, v: Int): Unit =
+    for (i <- 0 until n) ram(a + i) = (v >>> (8 * i)).toByte
+
+  private def load(a: Int, f3: Int): Int =
+    if (isMmio(a)) mmio.read(a)
+    else f3 match {
+      case 0 => ramRead(a, 1).toByte.toInt          // lb
+      case 1 => ramRead(a, 2).toShort.toInt         // lh
+      case 2 => ramRead(a, 4)                       // lw
+      case 4 => ramRead(a, 1)                       // lbu
+      case 5 => ramRead(a, 2)                       // lhu
+    }
+  private def store(a: Int, f3: Int, v: Int): Unit =
+    if (isMmio(a)) mmio.write(a, v) else ramWrite(a, 1 << f3, v)
+
+  private def readCsr(n: Int): Int = n match {
+    case 0x300 => mstatus
+    case 0x304 => mie
+    case 0x305 => mtvec
+    case 0x341 => mepc
+    case 0x342 => mcause
+    case 0x344 => if (irq()) 0x80 else 0                 // mip.MTIP follows the irq line
+    case _     => 0
+  }
+  private def writeCsr(n: Int, v: Int): Unit = n match {
+    case 0x300 => mstatus = v
+    case 0x304 => mie = v
+    case 0x305 => mtvec = v
+    case 0x341 => mepc = v
+    case 0x342 => mcause = v
+    case _     => ()
+  }
+
+  // trap entry: save pc, disable interrupts (MIE -> MPIE), jump to mtvec
+  private def trap(cause: Int, returnPc: Int): Unit = {
+    mepc = returnPc; mcause = cause
+    trapCycles += simTime() / 10
+    mstatus = (mstatus & ~0x88) | (if ((mstatus & 8) != 0) 0x80 else 0)   // MPIE <- MIE, MIE <- 0
+    pc = mtvec & ~3
+  }
+
+  def step(): Unit = {
+    val pending = (mstatus & 8) != 0 && (mie & 0x80) != 0 && irq()
+    if (pending) { waiting = false; trap(0x80000007, pc); tick(); return }
+    if (waiting) { tick(); return }                      // wfi: just let the clock run
+    val ins = ramRead(pc, 4)
+    val opc = ins & 0x7F
+    val rd  = (ins >> 7) & 31
+    val f3  = (ins >> 12) & 7
+    val a   = x((ins >> 15) & 31)
+    val b   = x((ins >> 20) & 31)
+    val immI = ins >> 20
+    val immS = ((ins >> 25) << 5) | ((ins >> 7) & 31)
+    val immB = ((ins >> 31) << 12) | (((ins >> 7) & 1) << 11) | (((ins >> 25) & 0x3F) << 5) | (((ins >> 8) & 0xF) << 1)
+    val immU = ins & 0xFFFFF000
+    val immJ = ((ins >> 31) << 20) | (ins & 0xFF000) | (((ins >> 20) & 1) << 11) | (((ins >> 21) & 0x3FF) << 1)
+    val alt  = (ins >>> 30) & 1                      // bit 30: sub / sra / srai
+    var next = pc + 4
+    var res  = 0
+    var wr   = false
+
+    def alu(f3: Int, a: Int, b: Int, alt: Int): Int = f3 match {
+      case 0 => if (alt == 1) a - b else a + b
+      case 1 => a << (b & 31)
+      case 2 => if (a < b) 1 else 0
+      case 3 => if (Integer.compareUnsigned(a, b) < 0) 1 else 0
+      case 4 => a ^ b
+      case 5 => if (alt == 1) a >> (b & 31) else a >>> (b & 31)
+      case 6 => a | b
+      case 7 => a & b
+    }
+
+    opc match {
+      case 0x37 => res = immU;       wr = true                                  // lui
+      case 0x17 => res = pc + immU;  wr = true                                  // auipc
+      case 0x6F => res = pc + 4; wr = true; next = pc + immJ                    // jal
+      case 0x67 => res = pc + 4; wr = true; next = (a + immI) & ~1              // jalr
+      case 0x63 =>                                                              // branches
+        val take = f3 match {
+          case 0 => a == b;  case 1 => a != b
+          case 4 => a < b;   case 5 => a >= b
+          case 6 => Integer.compareUnsigned(a, b) < 0
+          case 7 => Integer.compareUnsigned(a, b) >= 0
+        }
+        if (take) next = pc + immB
+      case 0x03 => res = load(a + immI, f3); wr = true                          // loads
+      case 0x23 => store(a + immS, f3, b)                                       // stores
+      case 0x13 => res = alu(f3, a, immI, if (f3 == 5) alt else 0); wr = true   // op-imm
+      case 0x33 => res = alu(f3, a, b, alt); wr = true                          // op
+      case 0x73 =>                                                              // system
+        if (f3 == 0) {
+          (ins >>> 20) match {
+            case 0x302 => mstatus = (mstatus & ~0x88) | ((mstatus >> 4) & 8) | 0x80; next = mepc   // mret
+            case 0x105 => waiting = true                                                         // wfi
+            case _     => sys.error(f"unsupported system instruction 0x$ins%08x at pc=0x$pc%x")
+          }
+        } else {                                                                // csrrw/s/c(i)
+          val csr = ins >>> 20
+          val src = if (f3 >= 4) (ins >> 15) & 31 else a
+          val old = readCsr(csr)
+          (f3 & 3) match {
+            case 1 => writeCsr(csr, src)
+            case 2 => if (((ins >> 15) & 31) != 0) writeCsr(csr, old | src)
+            case 3 => if (((ins >> 15) & 31) != 0) writeCsr(csr, old & ~src)
+          }
+          res = old; wr = true
+        }
+      case 0x0F => ()                                                           // fence
+      case _    => sys.error(f"illegal instruction 0x$ins%08x at pc=0x$pc%x")
+    }
+    if (wr && rd != 0) x(rd) = res
+    pc = next
+    retired += 1
+    tick()                                    // one instruction = one clock cycle (at least)
+  }
+}
+
+// firmware: C compiled with riscv64-unknown-elf-gcc -march=rv32i -mabi=ilp32 -Os (see the text)
+object Firmware {
+  val timer: Array[Int] = Array(
+    0x00004137, 0x070000ef, 0x100002b7, 0x00828293, 0x00a2a023, 0x0000006f,
+    0x10000737, 0x00470713, 0x00072783, 0x0017f793, 0xfe079ce3, 0x100007b7,
+    0x00a7a023, 0x00008067, 0xff010113, 0x00e12623, 0x00f12423, 0x14c02783,
+    0x00178793, 0x14f02623, 0x100007b7, 0x00c7a703, 0x100007b7, 0x12c70713,
+    0x00e7a823, 0x00c12703, 0x00812783, 0x01010113, 0x30200073, 0xfe010113,
+    0x00812c23, 0x00112e23, 0x00912a23, 0x01212823, 0x01312623, 0x13800413,
+    0x00044503, 0x04051c63, 0x03800793, 0x30579073, 0x100007b7, 0x00c7a703,
+    0x100007b7, 0x12c70713, 0x00e7a823, 0x08000793, 0x30479073, 0x30046073,
+    0x00000493, 0x00300993, 0x0299f863, 0x01c12083, 0x01812403, 0x01412483,
+    0x01012903, 0x00c12983, 0x00700513, 0x02010113, 0x00008067, 0x00140413,
+    0xf29ff0ef, 0xf9dff06f, 0x10500073, 0x14c02783, 0xfe978ce3, 0x14c02483,
+    0x14400413, 0x00044503, 0x00051e63, 0x03048513, 0x0ff57513, 0xefdff0ef,
+    0x00a00513, 0xef5ff0ef, 0xfa1ff06f, 0x00140413, 0xee9ff0ef, 0xfd9ff06f,
+    0x656d6974, 0x65642072, 0x000a6f6d, 0x6b636974, 0x00000020
+  )
+}
+
+object Main extends App {
+  SimConfig.withWave.compile(FwPeriph()).doSim { dut =>
+    val cd  = dut.clockDomain
+    cd.forkStimulus(period = 10)
+    val apb = Apb3Driver(dut.io.apb, cd)
+    cd.waitSampling(2)
+
+    // what the "UART wire" and the exit register see
+    val console  = new StringBuilder
+    var exitCode = Option.empty[Int]
+    FlowMonitor(dut.io.tx,   cd) { p => console.append(p.toInt.toChar) }
+    FlowMonitor(dut.io.exit, cd) { p => exitCode = Some(p.toLong.toInt) }
+
+    // MMIO bridge: the firmware's loads and stores become APB transactions
+    val bridge = new Mmio {
+      def read(addr: Int): Int           = apb.read(BigInt(addr & 0xFF)).toInt
+      def write(addr: Int, v: Int): Unit = apb.write(BigInt(addr & 0xFF), BigInt(v.toLong & 0xFFFFFFFFL))
+    }
+
+    val cpu = new Rv32i(ramBytes = 16 * 1024, mmio = bridge, irq = () => dut.io.irq.toBoolean, tick = () => cd.waitSampling())
+    cpu.loadWords(Firmware.timer)
+
+    val start = simTime()
+    while (exitCode.isEmpty && cpu.retired < 200000) cpu.step()
+    cd.waitSampling(3)                       // let the last monitor callbacks run
+    val cycles = (simTime() - start) / 10
+
+    print(console)
+    // timing check: the interrupts must arrive every PERIOD (=300) mtime ticks, plus a few cycles of latency
+    val gaps = cpu.trapCycles.zip(cpu.trapCycles.tail).map { case (a, b) => b - a }
+    println(s"interrupt entries at cycles ${cpu.trapCycles.mkString(", ")}  (gaps: ${gaps.mkString(", ")})")
+    assert(cpu.trapCycles.size >= 4, "fewer than 4 interrupts")
+    assert(gaps.forall(g => g >= 300 && g <= 340), s"unexpected interrupt period: $gaps")
+    println(s"-- exit code ${exitCode.get}, ${cpu.retired} instructions, $cycles clock cycles")
+    assert(console.toString.startsWith("timer demo"), "unexpected console output")
+    assert(exitCode.contains(7))
+  }
+}
+
+@@@@ lesson
 @@ id: prossimi-passi
 @@ title: Dove andare adesso
 @@ section: Simulazione
@@ -254,15 +1569,16 @@ object Main extends App {
 @@ docs: SpinalHDL documentation|https://spinalhdl.github.io/SpinalDoc-RTD/master/index.html
 @@ guide: SpinalHDL: A Practical Guide (tutto)
 @@theory
-Hai visto il nucleo del linguaggio: tipi, logica combinatoria e sequenziale, clock domain, strutture, gerarchia, interfacce, libreria, bus, plugin e simulazione. Il codice a destra mette insieme molti pezzi: un piccolo toplevel che riceve byte su uno `Stream`, li mette in FIFO e li trasmette su UART, con un LED di attività. È quasi un "echo" pronto per la scheda.
+Hai visto il nucleo del linguaggio: tipi, logica combinatoria e sequenziale, clock domain, strutture, gerarchia, interfacce, libreria, Pipeline API, bus, plugin, simulazione e co-simulazione del firmware. Il codice a destra mette insieme molti pezzi: un piccolo toplevel che riceve byte su uno `Stream`, li mette in FIFO e li trasmette su UART, con un LED di attività. È quasi un "echo" pronto per la scheda.
 
 Per proseguire, in ordine di utilità per il tuo progetto di SoC:
 
-1. **La guida pratica** che abbiamo scritto (*SpinalHDL: A Practical Guide*): le sezioni sulla *Pipeline API* (`spinal.lib.misc.pipeline`) e su *Plugins and Fiber* sono il ponte diretto verso il codice di VexiiRiscv.
-2. **Il codice di VexiiRiscv**: parti da `VexiiRiscv.scala` e dai plugin più piccoli (`IntAluPlugin`, `SrcPlugin`), con questo tour accanto.
+1. **La guida pratica** (*SpinalHDL: A Practical Guide*): ti restano le sezioni su *Formal verification*, *Common pitfalls and idioms* (gli errori di elaborazione più frequenti, uno per uno), *Elaboration-time programming* e *BlackBoxes and FPGA integration*.
+2. **Il codice di VexiiRiscv**: parti da `VexiiRiscv.scala` e dai plugin più piccoli (`IntAluPlugin`, `SrcPlugin`), con le lezioni su Pipeline API e plugin accanto.
 3. **Murax / Briey** (in VexRiscv): SoC completi con APB, UART, GPIO, da usare come modello per la parte periferiche.
-4. **Formal**: SpinalHDL genera proprietà per SymbiYosys (`FormalConfig`), utile per le FIFO e gli arbitri del tuo SoC.
-5. **Simulazione più seria**: `SimConfig.withFstWave`, test multipli sullo stesso modello compilato, co-simulazione con il codice C del firmware.
+4. **Formal**: SpinalHDL genera proprietà per SymbiYosys (`FormalConfig`): `assert`, `assume`, `cover`, `past(x)`, `rose/fell`, `initstate()`. È lo strumento giusto per FIFO, arbitri e protocolli di bus del tuo SoC, dove i test casuali lasciano casi non visti.
+5. **Co-simulazione, il passo successivo**: sostituisci l'ISS con la CPU in RTL (Murax o VexiiRiscv in Verilator), caricando il programma nella RAM simulata con `Mem.setBigInt` o con un loader ELF. Console ed exit register restano identici, quindi lo **stesso firmware e lo stesso test** girano senza modifiche, a una velocità molto minore. Poi il confronto *lock-step* con Spike e il debug via GDB con un JTAG simulato.
+6. **Simulazione più seria**: `SimConfig.withFstWave`, test multipli sullo stesso modello compilato, `AxiMemorySim` per i master AXI4, `SparseMemory` per grandi memorie.
 
 E naturalmente: torna alle lezioni con il runner locale e prova a rompere le cose. Gli errori di SpinalHDL sono un ottimo insegnante.
 @@task

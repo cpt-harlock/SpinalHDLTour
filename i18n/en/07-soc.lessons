@@ -17,6 +17,30 @@ Each call adds an entry to the register map; the factory generates the logic at 
 APB3 is the simplest bus of the AMBA family: two-phase transactions (`PSEL` then `PENABLE`), no bursts, ideal for slow peripherals such as GPIO, UART and timers. In SpinalHDL's SoCs (Briey, Murax, and the peripherals used with VexRiscv/VexiiRiscv) it is used exactly like this, behind a bridge from the main bus.
 
 If you also need automatic documentation of the register map (C header, HTML), there is a richer alternative: **RegIf** (`BusInterface`), mentioned in the guide.
+
+### The APIs in detail
+
+Having seen the most common calls, here is the full picture of `BusSlaveFactory`:
+
+| Call | Effect |
+|---|---|
+| `read(that, address, bitOffset)` | the bus reads `that` at `address` |
+| `write(that, address, bitOffset)` | a write assigns `that` (which must be a register: you choose *when* it changes) |
+| `readAndWrite(that, address, bitOffset)` | both |
+| `createReadWrite(type, address)`, `createReadOnly`, `createWriteOnly` | **create** the register and return it; `init(v)` sets its reset |
+| `drive(that, address)` / `driveAndRead` | drive an existing signal from a writable register |
+| `nonStopWrite(that, bitOffset)` | `that` always follows the bus write data |
+| `onWrite(address) { }` / `onRead(address) { }` | run logic on every access: clears, read counters, side effects |
+| `createAndDriveFlow(type, address)` | a `Flow` that emits a value on every write (this is a UART's TX: the co-simulation lesson uses it) |
+| `driveFlow(flow, address)` | the same on an existing `Flow` |
+| `readStreamNonBlocking(stream, address, validBitOffset, payloadBitOffset)` | a read "pops" from a `Stream`; the `valid` bit says whether the data is valid |
+| `doBitsAccumulationAndClearOnRead(that, address)` | "sticky" bits: OR of what happens, cleared on read |
+| `readMultiWord` / `writeMultiWord` | a value wider than the bus over several consecutive words |
+| `writeMemWordAligned(mem, base)`, `readSyncMemWordAligned(mem, base)` | expose a `Mem` as a memory region of the bus |
+| `busDataWidth` | bus width, for generic calculations |
+
+The fact that the same peripheral works on any bus is why the body is written once: changing `Apb3SlaveFactory(io.apb)` into `AxiLite4SlaveFactory(...)` (or `WishboneSlaveFactory`, `BmbSlaveFactory`) leaves the rest unchanged. The next lesson presents **RegIf**, the alternative that also documents the map.
+
 @@task
 A 32-bit "LEDs and buttons" peripheral:
 
@@ -28,6 +52,39 @@ A 32-bit "LEDs and buttons" peripheral:
 | `0x0C` | W | any write clears the counter |
 
 The LED register is already there; add the other three.
+
+@@@@ lesson
+@@ id: regif
+@@ title: RegIf: a register map with documentation
+@@ section: Towards a SoC
+@@theory
+`BusSlaveFactory` (previous lesson) is lean, but the register map exists only in the code. **RegIf** (`spinal.lib.bus.regif`) describes the map at the level of *registers and fields*, and from that same description generates **documentation**: a C header, an HTML page, SystemRDL/RALF. Firmware and hardware can no longer diverge, because they come from the same source.
+
+{{code:1}}
+
+- `newReg(doc)` allocates the next register, `newRegAt(address, doc)` one at a precise address;
+- `field(type, access, resetValue, doc)` adds a field, packed from the least significant bit; unused bits become `reserved` (also explicit: `reserved(5 bits)`; `fieldAt(pos, ...)` sets the position);
+- the returned value is the **signal** your hardware reads (RW fields) or *drives* (RO fields or fields set by hardware): `busyF := io.busy | enable`, `when(expire) { fired := True }`.
+
+The access types (28 of them) are the real value of RegIf, because they are the ones firmware expects:
+
+| Access | Write | Read |
+|---|---|---|
+| `RW` | stores | unchanged |
+| `RO` | ignored | hardware value |
+| `W1C` | 1 clears the bit | unchanged (typical for interrupt flags) |
+| `W1S`, `W1T` | 1 sets / toggles | unchanged |
+| `RC`, `RS` | ignored | **clears / sets** all bits after the read |
+| `WO` | stores | error |
+| `W1P`, `W1I` | one-cycle pulse (registered / combinational) | unchanged |
+| `HSRW`, `RWHS`, `W1CHS` | hardware set and software write with different priority | |
+| `ROV` | ignored | constant |
+
+At the end `busif.accept(CHeaderGenerator("timer", "TIMER"))` writes `timer.h` with the offsets (`#define TIMER_PERIOD 0x0004`), the field masks and a C `union` for each register; `HtmlGenerator`, `DocRalf`, `DocSystemRdl`, `DocJson`, `DocSVHeader` produce other views. The header is exactly what the firmware includes: you will see it in action in the co-simulation lessons.
+
+RegIf also has an **interrupt factory** (`val irq = busif.interruptFactory("IRQ", trigA, trigB)`: it generates the standard RAW/FORCE/MASK/STATUS registers and returns the interrupt line) and supports several buses (`Apb3BusInterface`, `AxiLite4BusInterface`, `WishboneBusInterface`, …) with the same body.
+@@task
+The timer is already described with RegIf: look at `timer.h` in the output. Add a `COUNT` register (read-only, 32 bits) that exposes the current value of `counter`, described with `AccessType.RO`; place it **between** `PERIOD` and `STATUS`. Regenerate and watch how the offsets of `STATUS` shift in `timer.h` and how the `union` of `COUNT` appears in the header.
 
 @@@@ lesson
 @@ id: mini-soc
@@ -45,6 +102,32 @@ With several peripherals you need a **decoder**: it receives the bus from the ma
 It is the structure of Murax, VexRiscv's small reference SoC: CPU → bridge → `Apb3Decoder` → GPIO, UART, timer. In your SoC on the ULX3S or Artix the "CPU" part will be VexiiRiscv, but the peripherals part is written exactly like this.
 
 Peripherals can be your own (like in the previous lesson) or from the library: `Apb3Gpio`, `Apb3UartCtrl`, timers, SPI and I²C controllers are already available in `spinal.lib`.
+
+### The APIs in detail
+
+The three address mappings:
+
+| Type | Meaning |
+|---|---|
+| `SizeMapping(base, size)` | window `[base, base+size)`; `base` aligned to a power of two ≥ `size` for an efficient decoder |
+| `SingleMapping(addr)` | a single address |
+| `MaskMapping(base, mask)` | the addresses for which `(addr & mask) == base` (e.g. `MaskMapping(0x40, 0xF0)` = `0x40–0x4F`) |
+
+`Apb3Decoder(master, slaves)` generates the selection logic and the response mux; `Apb3Router` does the same with several competing masters. To join different buses there are **bridges** (for instance `Apb3ToBmb`) and width adapters: the CPU speaks a high-performance bus, the peripherals a simple one.
+
+The library's buses, and what they are for:
+
+| Bus | Package | Typical role |
+|---|---|---|
+| `Apb3` | `spinal.lib.bus.amba3.apb` | slow peripherals (UART, GPIO, timer) |
+| `Axi4`, `AxiLite4`, `Axi4Shared` | `spinal.lib.bus.amba4.axi` / `axilite` | memory, DMA, vendor IP |
+| `PipelinedMemoryBus` | `spinal.lib.bus.simple` | minimal cmd/rsp, used by Murax |
+| `Bmb` | `spinal.lib.bus.bmb` | SpinalHDL's own parametrizable bus, used by SaxonSoc |
+| `Wishbone` | `spinal.lib.bus.wishbone` | LiteX and OpenCores IP |
+| `tilelink` | `spinal.lib.bus.tilelink` | coherent systems; used by the NaxRiscv/VexiiRiscv SoCs |
+
+Ready-made blocks useful for a SoC with a CPU: `Apb3UartCtrl`/`UartCtrl` (console), `Apb3Gpio`, `Clint` (machine timer and software interrupt), `PlicMapper` (external interrupts), `SpiXdrMasterCtrl` (SPI flash, also XIP), SDRAM controllers in `spinal.lib.memory.sdram`, `VgaCtrl`, the RISC-V debug module with JTAG TAP. Putting together a SoC is mostly about *connecting these pieces with decoders and bridges*; you write original code only for what sets you apart.
+
 @@task
 The top level exposes an APB3 bus with 12 address bits. Instantiate **two** `LedButtons` peripherals (the one from the previous lesson, already included) and map them at `0x000` and `0x100`, 256 bytes each, with `Apb3Decoder`. The LEDs of the two peripherals come out concatenated on `leds` (16 bits), the buttons are shared.
 
@@ -69,6 +152,24 @@ The mechanism, in `spinal.lib.misc.plugin`:
 This is how, for example, every execution plugin registers its own opcodes with the decoder before the decoder generates its logic. The code on the right shows the pattern in miniature: one plugin owns a register, other plugins add increments to it, and the owning plugin generates the sum only when everyone has spoken.
 
 In the Verilog you will see a single module with names that reflect the plugins (`CounterPlugin_logic_value`…): plugins are Scala structure, not RTL hierarchy.
+
+### The APIs in detail
+
+| API | Meaning |
+|---|---|
+| `PluginHost` | container of the plugins; `host.asHostOf(p1, p2, …)` registers them |
+| `class P extends FiberPlugin` | a plugin; it has access to the host and to the other plugins |
+| `host[Other]` | finds the plugin of that type (during *setup* or *build*) |
+| `val logic = during build new Area { }` | the plugin's hardware, built **after** all `setup`s have finished |
+| `during setup { }` | preliminary registrations: requests to other plugins, `retain()` |
+| `Lock()` with `retain()`, `release()`, `await()` | "do not go on until I am done": retained in `setup`, released when the data is complete |
+| `Retainer()` | like the lock, but with several simultaneous holds (`val h = retainer(); … h.release()`) |
+| `Handle[T]` and `soon(...)` | a value **that will exist**: whoever uses it waits until it is assigned; the `Fiber build` fiber resolves it |
+
+The common thread is that **elaboration order is not writing order**: each plugin is a *fiber* (an elaboration coroutine) that suspends when it needs information that is not ready yet. That is why in a core like VexiiRiscv the decoder can build its logic only after *all* the execution units have registered their opcodes: nobody writes the order explicitly, the locks impose it.
+
+Plugins combine with the Pipeline API of the previous lessons: each plugin adds its own `Payload`s and its own logic to the `fetch`, `decode`, `execute` nodes, and removing the plugin removes the corresponding hardware and Payloads. The exact method names change between versions: the authoritative source is the *Plugin* page of the documentation and the small VexiiRiscv plugins.
+
 @@task
 `CounterPlugin` sums, every cycle, all the increments registered in `increments`, but only after the plugins that *retained* it (with the lock) have finished. The `StepBy` plugin registers one.
 

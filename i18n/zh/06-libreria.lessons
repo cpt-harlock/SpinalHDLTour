@@ -21,6 +21,29 @@ FPGA 的“hello world”是让 LED 闪烁，而库里有两个模块能让它�
 周期数是根据频率**在 Scala 中**计算的：ULX3S 的晶振是 25 MHz，所以半秒就是 12 500 000 个周期。你也可以写 `Timeout(500 ms)`：SpinalHDL 会用时钟域声明的频率（`ClockDomain.current.frequency`）进行换算，该频率通过 `SpinalConfig(defaultClockDomainFrequency = FixedFrequency(25 MHz))` 设置。
 
 驱动 LED 时始终使用可参数化的值：在仿真中你希望数到 10，而不是数到 1200 万。
+
+### API 详解
+
+| API | 含义 |
+|---|---|
+| `Counter(n)`、`Counter(start, end)`、`Counter(32 bits)` | `n` 个值 0..n-1；**闭区间**范围；固定位宽 |
+| `c.value`、`c.valueNext` | 当前值 / 下一周期的值（`UInt`；`Counter` 也可直接使用：`c + 1`、`c === 3`） |
+| `c.increment()`、`c.decrement()`、`c.clear()` | 命令；可在 `when` 中调用，也可无条件调用（同一周期的多个命令会被合并） |
+| `c.willIncrement`、`c.willClear` | `Bool`：当前周期有命令 |
+| `c.willOverflow`、`c.willOverflowIfInc` | 计数器**即将**回到起点时为真（后者不考虑是否有 `increment()`） |
+| `CounterFreeRun(n)` | 始终递增：分频器 |
+| `Timeout(cycles)`、`Timeout(500 ms)` | N 个周期后变高的 `Bool`（状态）；`clear()`、`clearWhen(c)`；内部是一个 `CounterFreeRun` 加一个寄存器 |
+
+典型模式是**预分频器 + 计数器**：每毫秒一个脉冲，推动一个 32 位计数器。
+
+```scala
+val tick   = CounterFreeRun(clockHz / 1000).willOverflow   // a one-cycle pulse every ms
+val millis = Counter(32 bits)
+when(tick) { millis.increment() }
+```
+
+`willOverflow` 是**只持续一个周期**的脉冲：用它来使能较慢的逻辑，而不必创建第二个时钟（由计数器派生出的时钟会创建一个新的时钟域，带来 CDC 一课中的所有问题）。
+
 @@task
 为 25 MHz 开发板上的 8 个 LED 做一个闪烁器：
 
@@ -46,6 +69,37 @@ FPGA 的“hello world”是让 LED 闪烁，而库里有两个模块能让它�
 - 还有 `StateDelay`（等待 N 个周期的状态）和嵌套状态机。
 
 8N1 的 UART 发送器是最合适的例子，而且你的 SoC 控制台确实会用到它：起始位为 0，8 个数据位**先发最低位（LSB first）**，停止位为 1，每一位持续 `clockHz / baud` 个周期。数据通过一个 `Stream` 到达：只有处于 `idle` 状态时才接受一个字节。
+
+### API 详解
+
+| API | 含义 |
+|---|---|
+| `new StateMachine { ... }` | 容器：在里面声明状态；生成枚举、状态寄存器和 `switch` |
+| `new State`、`new State with EntryPoint` | 状态；带 `EntryPoint` 的是起始状态（或用 `setEntry(s)`） |
+| `s.whenIsActive { }` | `s` 处于活动状态的**每个周期**执行的组合逻辑 |
+| `s.onEntry { }`、`s.onExit { }` | 在进入 / 离开的那个周期执行 |
+| `s.whenIsNext { }` | 在进入 `s` 的**前一个周期**执行：便于准备寄存器输出 |
+| `goto(s)` | 转移；同一周期中最后执行的 `goto` 生效（与任何赋值一样） |
+| `exit()` | 在嵌套 FSM 中：子 FSM 结束，父 FSM 继续 |
+| `isActive(s)`、`isEntering(s)`、`isExiting(s)` | 可在状态之外使用的 `Bool`（也可用于组件的其他部分） |
+| `new StateDelay(n)` | 等待 `n` 个周期（或 `500 us`）后*完成*的状态：配合 `s.whenCompleted { goto(...) }` 使用 |
+| `new StateFsm(fsm)` | 包含另一个 FSM 的状态；该 FSM 结束时它完成 |
+| `new StateParallelFsm(a, b)` | 并行运行多个 FSM；全部结束时完成 |
+| `fsm.setEncoding(binaryOneHot)` | 状态编码（默认 `binarySequential`；还有 `graySequential`） |
+
+用 `StateDelay` 的例子，可以免去手写计数器：
+
+```scala
+val fsm = new StateMachine {
+  val idle  = new State with EntryPoint
+  val pause = new StateDelay(100)               // 100 cycles
+  idle.whenIsActive { when(io.go) { goto(pause) } }
+  pause.whenCompleted { goto(idle) }
+}
+```
+
+两点提醒。（1）`onEntry`/`onExit` 是**组合式**书写的：在 `onEntry` 里对 `Reg` 的赋值发生在转移的那个周期，而不是下一个周期。（2）FSM *寄存*状态，但不寄存输出：若要得到无毛刺的 `txd`，请在 `whenIsActive` 里把它赋给一个 `Reg`（或由 `isActive` 计算后用 `RegNext` 寄存）。
+
 @@task
 补全发送器。你已经有波特率 *tick* 发生器（`tick` 每 `divider` 个周期为 1 一个周期，并可通过 `restart` 重新对齐）。状态有 `idle`、`start`、`data`、`stop`：
 
@@ -76,5 +130,102 @@ FPGA 的“hello world”是让 LED 闪烁，而库里有两个模块能让它�
 - `setBlackBoxName` / `setDefinitionName` 用来调整名称。
 
 示例中，一个通用的 PLL 产生更快的时钟和一个 `locked` 信号；设计的其余部分运行在新的时钟域中，在 PLL 锁定之前一直处于复位状态。这是任何 ULX3S 顶层的起始方案（那里真实的原语是 `EHXPLLL`，参数由 `ecppll` 计算）。
+
+### API 详解
+
+| API | 含义 |
+|---|---|
+| `addGeneric("NAME", value)` | Verilog/VHDL 的 `parameter`/`generic`：`Int`、`Boolean`、`String`、`BigInt`、`Bool`、`Bits` |
+| `setDefinitionName("name")` | 要实例化的模块名（默认是类名） |
+| `noIoPrefix()` | 端口不带 `io_` 前缀（对厂商原语必不可少） |
+| `mapClockDomain(cd, clock, reset, enable)` | 把 `ClockDomain` 连接到 `clock`/`reset` 端口；`mapCurrentClockDomain(clock = io.clk, reset = io.rst)` 使用当前时钟域 |
+| `addRTLPath("rtl/x.v")` | 登记源文件：仿真需要它（Verilator 会与其余代码一起编译），综合的文件列表也需要 |
+| `inout(Analog(Bool()))` | 双向端口（焊盘、三态总线）；用 `<>` 连接 |
+
+`inout` 端口的典型场景是 I/O 焊盘。对 `Analog` 不能用 `:=` 读写：唯一允许的操作是用 `<>` 连接两个端子，由真正的焊盘（厂商原语，例如 Lattice 的 `BB`）通过它的 `T` 输入决定方向：
+
+```scala
+class BB_PAD extends BlackBox {
+  val io = new Bundle {
+    val I = in Bool();  val T = in Bool()
+    val O = out Bool(); val B = inout(Analog(Bool()))
+  }
+  noIoPrefix()
+  setDefinitionName("BB")
+}
+// in the component:  io.pad <> bb.io.B
+```
+
+**注意仿真。** 只有提供了源文件（`addRTLPath`），Verilator 才能仿真 `BlackBox`；对于厂商原语（PLL、焊盘），通常要写一个**仿真模型**，或在测试中用 SpinalHDL 版本替换该黑盒。
+
 @@task
 这是一个示例：运行它，看看 blackbox 在 Verilog 中是什么样子——带有它的 `parameter`，端口没有前缀。还要注意由 `!locked` 构成的派生时钟域的复位。
+
+@@@@ lesson
+@@ id: pipeline-api
+@@ title: Pipeline API：节点、Payload 与链路
+@@ section: 标准库
+@@theory
+当流水线变大（CPU、DSP 数据通路）时，手写各级之间的寄存器就成了主要难题：在第 1 级算出、第 4 级才用的值，必须由中间两级的寄存器带过去，而且*你得记得去写*；把乘法器挪一级意味着重新连线；`valid`/`ready`/冲刷逻辑要到处复制。**Pipeline API**（`spinal.lib.misc.pipeline`，自 1.10 起；VexiiRiscv 的基础）把“算什么”与“寄存器放在哪”分开。
+
+四个概念：
+
+| 概念 | 含义 |
+|---|---|
+| `Payload[T]` | 沿流水线传递的某个值的**名字**（键），本身还不是信号 |
+| `Node` | 流水线的一“层”：带有 `valid`/`ready`/`cancel`，并为该处用到的每个 Payload 提供一个信号 |
+| `Link` | 连接两个节点：只有连线（`DirectLink`）、带寄存器（`StageLink`）、在 `ready` 上加寄存器（`S2mLink`）、带流控（`CtrlLink`） |
+| `Builder` | 遍历所有链路，**生成**寄存器、仲裁和 Payload 的路由 |
+
+右侧代码里有三个节点 `n0, n1, n2` 和两个 `StageLink`。每一级的逻辑写在 `new nX.Area { ... }` 中：在里面，`Payload` 会隐式转换成它*在该节点上*的信号，所以 `PROD := A * B` 读作“在第 0 级，PROD 等于 A 乘 B”。注意 `C` 只在第 1 级被读取，却在节点 0 写入：没有人把它连过链路——这是 `Builder` 做的：Verilog 里会出现一个 `n1_C` 寄存器。如果后面没有任何一级读取某个 Payload，它就不会被继续往后传：**用多少，付多少**。
+
+与外部的边界通过 `node.driveFrom(stream) { (node, payload) => ... }`（输入）和 `node.driveTo(stream) { (payload, node) => ... }`（输出）连接到 `Stream`，它们同时处理 `valid` 和 `ready`。如果不是 `Stream`，就直接驱动 `node.valid`、`node.ready`。
+
+节点的控制信号遵循 Stream 的约定，并且**只在有人使用时才会创建**（没有人读 `ready`，就没有反压逻辑）：
+
+| 信号 | 含义 |
+|---|---|
+| `valid`、`ready`、`cancel` | 可写：有事务、下游可接收、事务被移除 |
+| `isValid`、`isReady` | 只读（用于*读取*而不产生逻辑） |
+| `isFiring` | `valid && ready && !cancel`：事务前进，**用它来更新状态** |
+| `isMoving` | `valid && (ready \|\| cancel)`：下一周期该节点将为空 |
+
+CPU 需要更多：`CtrlLink` 是可以暂停、冲刷或转发数据的一级：
+
+| 方法 | 作用 |
+|---|---|
+| `haltWhen(c)` | 停顿：拉低 `up.ready` 和 `down.valid` |
+| `throwWhen(c)` | 冲刷：丢弃事务（例如分支被采纳） |
+| `duplicateWhen(c)` / `terminateWhen(c)` | 重放事务 / 对下游隐藏 |
+| `link.bypass(PAYLOAD) := v` | 在 `up` 与 `down` 之间覆盖某个 Payload：即操作数**前递** |
+
+最后，`StagePipeline`/`StageCtrlPipeline` 为线性流水线创建节点和链路，并按级号索引：把某个操作移到别的级，只需改一个下标（VexiiRiscv 正是这样把功能单元的位置变成*配置*）。
+@@task
+这条流水线在三个节点上计算 `a*b+c`。请再加**第四个节点** `n3` 和一个 `StageLink` `l23`，并增加第 2 级，把结果**饱和**到 1000（新的 Payload `SAT`，使用 `when(SUM > 1000) { ... } otherwise { ... }`）。输出应为 `SAT`，测试中的参考模型变为 `min(a*b+c, 1000)`。观察 Verilog 里出现了哪些寄存器：`C` 只存在于 n0 与 n1 之间，`SUM` 在 n1 与 n2 之间，依此类推。
+
+@@@@ lesson
+@@ id: spinalconfig
+@@ title: 生成 RTL：SpinalConfig、命名与断言
+@@ section: 标准库
+@@theory
+`SpinalVerilog(Top())` 使用默认设置。对真实项目（要带到 Vivado、ULX3S 或 ASIC 流程的那种），要用 **`SpinalConfig`**（一个选项 case class）来修改：
+
+| 选项 | 作用 |
+|---|---|
+| `mode = Verilog / SystemVerilog / VHDL` | 生成的语言（`SystemVerilog` 会保留 `assert`） |
+| `targetDirectory = "hw/gen"` | 输出目录 |
+| `oneFilePerComponent = true` | 每个组件一个文件，而不是单个文件 |
+| `defaultConfigForClockDomains = ClockDomainConfig(...)` | **所有**时钟域的复位类型与极性（`resetKind = SYNC/ASYNC`，`resetActiveLevel = LOW/HIGH`） |
+| `defaultClockDomainFrequency = FixedFrequency(25 MHz)` | 已知频率：使 `Timeout(500 ms)` 等可用 |
+| `removePruned = true` | 从 RTL 中删除未使用的信号 |
+| `anonymSignalPrefix = "tmp"` | 匿名信号的前缀（默认 `_zz_`） |
+| `setDefinitionName("name")`（在组件上） | Verilog 模块名 |
+
+用法是 `SpinalConfig(...).generate(Top())`，它返回一个 `SpinalReport`（含 `toplevelName`，以及用 `printPruned()` 查看被删除的内容…）。实践中，一个项目只有**一个**配置对象，由生成和仿真共用（`SimConfig.withConfig(config)`），这样 RTL 和测试用的是同一种复位。
+
+**命名。** Scala 的 `val` 名字会成为 RTL 里的名字，所以好的命名有助于在 GTKWave 和 Vivado 中调试。需要时：`sig.setName("name")`、`setPartialName`，对实例用 `component.setName("u_fast")`。用 `addAttribute("keep")` 或 `addAttribute("mark_debug", "true")` 可以向 RTL 传递属性（防止信号被优化掉，或用于 Vivado 的 ILA）。没人读取的信号无论如何都会被*删除*：属性救不了它。
+
+**硬件断言与报告。** `assert(cond, "message", severity = NOTE|WARNING|ERROR|FAILURE)` 和 `report(Seq("x = ", x))` 会在 Verilog 中生成**仿真时**的检查与打印（可在生成的文件里看到）。不要把它们与作用于普通 Boolean 的 Scala `assert` 混淆，后者在*展开期*运行，检查的是生成器的参数。严重级别 `FAILURE` 会停止仿真。
+@@task
+项目目前生成同步低电平复位的 SystemVerilog，每个组件一个文件。请修改配置，使其生成：**Verilog**、**异步高电平**复位、**单个文件**，并把顶层改名为 `blinky_top`。观察 Verilog 中 `always @(posedge clk ...)` 和 `reset` 的用法发生了什么变化。
+

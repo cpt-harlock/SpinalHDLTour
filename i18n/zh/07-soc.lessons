@@ -17,6 +17,30 @@
 APB3 是 AMBA 家族中最简单的总线：两阶段事务（先 `PSEL` 再 `PENABLE`），没有突发传输，非常适合 GPIO、UART 和定时器等慢速外设。在 SpinalHDL 的 SoC 中（Briey、Murax，以及与 VexRiscv/VexiiRiscv 一起使用的外设）正是这样使用的，位于主总线的桥后面。
 
 如果你还需要自动生成寄存器映射的文档（C 头文件、HTML），有一个更强大的替代方案：指南中提到的 **RegIf**（`BusInterface`）。
+
+### API 详解
+
+在见过最常用的调用之后，这里是 `BusSlaveFactory` 的全貌：
+
+| 调用 | 作用 |
+|---|---|
+| `read(that, address, bitOffset)` | 总线在 `address` 处读取 `that` |
+| `write(that, address, bitOffset)` | 一次写入会给 `that` 赋值（它必须是寄存器：由你决定它*何时*改变） |
+| `readAndWrite(that, address, bitOffset)` | 两者兼有 |
+| `createReadWrite(类型, address)`、`createReadOnly`、`createWriteOnly` | **创建**寄存器并返回它；`init(v)` 设置复位值 |
+| `drive(that, address)` / `driveAndRead` | 用可写寄存器驱动已有信号 |
+| `nonStopWrite(that, bitOffset)` | `that` 始终跟随总线写入的数据 |
+| `onWrite(address) { }` / `onRead(address) { }` | 在每次访问时运行逻辑：清零、读计数器、副作用 |
+| `createAndDriveFlow(类型, address)` | 每次写入都发出一个值的 `Flow`（这就是 UART 的 TX：协同仿真一课用到它） |
+| `driveFlow(flow, address)` | 对已有 `Flow` 做同样的事 |
+| `readStreamNonBlocking(stream, address, validBitOffset, payloadBitOffset)` | 一次读取从 `Stream` 中“弹出”；`valid` 位表示数据是否有效 |
+| `doBitsAccumulationAndClearOnRead(that, address)` | “粘滞”位：累积事件的 OR，读后清零 |
+| `readMultiWord` / `writeMultiWord` | 把比总线更宽的值分布在多个连续的字上 |
+| `writeMemWordAligned(mem, base)`、`readSyncMemWordAligned(mem, base)` | 把 `Mem` 作为总线上的存储区域暴露出来 |
+| `busDataWidth` | 总线位宽，用于通用计算 |
+
+同一个外设可以用于任何总线，正是代码主体只需写一次的原因：把 `Apb3SlaveFactory(io.apb)` 换成 `AxiLite4SlaveFactory(...)`（或 `WishboneSlaveFactory`、`BmbSlaveFactory`），其余部分无需改动。下一课介绍 **RegIf**，它还能为映射生成文档。
+
 @@task
 一个 32 位的“LED 与按钮”外设：
 
@@ -28,6 +52,39 @@ APB3 是 AMBA 家族中最简单的总线：两阶段事务（先 `PSEL` 再 `PE
 | `0x0C` | W | 任何写操作都会清零计数器 |
 
 LED 寄存器已经有了；添加其余三个。
+
+@@@@ lesson
+@@ id: regif
+@@ title: RegIf：带文档的寄存器映射
+@@ section: 迈向 SoC
+@@theory
+`BusSlaveFactory`（上一课）很简洁，但寄存器映射只存在于代码里。**RegIf**（`spinal.lib.bus.regif`）在*寄存器和字段*的层次描述映射，并由同一份描述生成**文档**：C 头文件、HTML 页面、SystemRDL/RALF。固件与硬件因为出自同一来源，就不会再不一致。
+
+{{code:1}}
+
+- `newReg(doc)` 分配下一个寄存器，`newRegAt(address, doc)` 在指定地址分配；
+- `field(类型, 访问方式, resetValue, doc)` 添加字段，从最低位开始紧凑排列；未使用的位成为 `reserved`（也可显式声明：`reserved(5 bits)`；用 `fieldAt(pos, ...)` 指定位置）；
+- 返回值是**信号**：硬件读取它（RW 字段），或*驱动*它（RO 字段或由硬件置位的字段）：`busyF := io.busy | enable`，`when(expire) { fired := True }`。
+
+访问类型（共 28 种）才是 RegIf 的真正价值，因为固件期待的正是它们：
+
+| 访问 | 写 | 读 |
+|---|---|---|
+| `RW` | 保存 | 不变 |
+| `RO` | 忽略 | 硬件的值 |
+| `W1C` | 写 1 清除该位 | 不变（中断标志的典型用法） |
+| `W1S`、`W1T` | 写 1 置位 / 翻转 | 不变 |
+| `RC`、`RS` | 忽略 | 读后**清零 / 置位**所有位 |
+| `WO` | 保存 | 错误 |
+| `W1P`、`W1I` | 一个周期的脉冲（寄存 / 组合） | 不变 |
+| `HSRW`、`RWHS`、`W1CHS` | 硬件置位与软件写，优先级不同 | |
+| `ROV` | 忽略 | 常量 |
+
+最后，`busif.accept(CHeaderGenerator("timer", "TIMER"))` 会写出 `timer.h`，其中有偏移量（`#define TIMER_PERIOD 0x0004`）、字段掩码，以及每个寄存器对应的 C `union`；`HtmlGenerator`、`DocRalf`、`DocSystemRdl`、`DocJson`、`DocSVHeader` 会生成其他视图。这个头文件正是固件要包含的：在协同仿真的几课里你会看到它的实际作用。
+
+RegIf 还有**中断工厂**（`val irq = busif.interruptFactory("IRQ", trigA, trigB)`：生成标准的 RAW/FORCE/MASK/STATUS 寄存器并返回中断线），并且同一份代码可用于多种总线（`Apb3BusInterface`、`AxiLite4BusInterface`、`WishboneBusInterface`……）。
+@@task
+定时器已经用 RegIf 描述：请看输出中的 `timer.h`。增加一个 `COUNT` 寄存器（只读，32 位），暴露 `counter` 的当前值，用 `AccessType.RO` 描述；把它放在 `PERIOD` 与 `STATUS` **之间**。重新生成，观察 `STATUS` 的偏移在 `timer.h` 中如何后移，以及 `COUNT` 的 `union` 如何出现在头文件里。
 
 @@@@ lesson
 @@ id: mini-soc
@@ -45,6 +102,32 @@ LED 寄存器已经有了；添加其余三个。
 这就是 Murax（VexRiscv 的小型参考 SoC）的结构：CPU → 桥 → `Apb3Decoder` → GPIO、UART、定时器。在你基于 ULX3S 或 Artix 的 SoC 中，“CPU”部分将是 VexiiRiscv，而外设部分的写法与此完全一样。
 
 外设可以是你自己写的（像上一课那样），也可以来自库：`Apb3Gpio`、`Apb3UartCtrl`、定时器、SPI 和 I²C 控制器在 `spinal.lib` 中都已提供。
+
+### API 详解
+
+三种地址映射：
+
+| 类型 | 含义 |
+|---|---|
+| `SizeMapping(base, size)` | 窗口 `[base, base+size)`；为获得高效的译码器，`base` 应按不小于 `size` 的 2 的幂对齐 |
+| `SingleMapping(addr)` | 单个地址 |
+| `MaskMapping(base, mask)` | 满足 `(addr & mask) == base` 的所有地址（例如 `MaskMapping(0x40, 0xF0)` = `0x40–0x4F`） |
+
+`Apb3Decoder(master, slaves)` 生成选择逻辑和响应多路选择器；`Apb3Router` 对多个竞争的主机做同样的事。要连接不同的总线，有**桥**（例如 `Apb3ToBmb`）和位宽适配器：CPU 使用高性能总线，外设使用简单总线。
+
+库里的总线及其用途：
+
+| 总线 | 包 | 典型用途 |
+|---|---|---|
+| `Apb3` | `spinal.lib.bus.amba3.apb` | 低速外设（UART、GPIO、定时器） |
+| `Axi4`、`AxiLite4`、`Axi4Shared` | `spinal.lib.bus.amba4.axi` / `axilite` | 存储器、DMA、厂商 IP |
+| `PipelinedMemoryBus` | `spinal.lib.bus.simple` | 极简 cmd/rsp，Murax 使用 |
+| `Bmb` | `spinal.lib.bus.bmb` | SpinalHDL 自己的可参数化总线，SaxonSoc 使用 |
+| `Wishbone` | `spinal.lib.bus.wishbone` | LiteX 和 OpenCores 的 IP |
+| `tilelink` | `spinal.lib.bus.tilelink` | 一致性系统；NaxRiscv/VexiiRiscv 的 SoC 使用 |
+
+对带 CPU 的 SoC 有用的现成模块：`Apb3UartCtrl`/`UartCtrl`（控制台）、`Apb3Gpio`、`Clint`（机器定时器与软件中断）、`PlicMapper`（外部中断）、`SpiXdrMasterCtrl`（SPI 闪存，也支持 XIP）、`spinal.lib.memory.sdram` 中的 SDRAM 控制器、`VgaCtrl`、带 JTAG TAP 的 RISC-V 调试模块。搭建 SoC 主要就是*用译码器和桥把这些部件连起来*；原创代码只写在使你与众不同的地方。
+
 @@task
 顶层暴露一个 12 位地址的 APB3 总线。实例化**两个** `LedButtons` 外设（即上一课的那个，已包含在内），并用 `Apb3Decoder` 把它们映射到 `0x000` 和 `0x100`，各 256 字节。两个外设的 LED 拼接后输出到 `leds`（16 位），按钮则共用。
 
@@ -69,6 +152,24 @@ VexiiRiscv 不是一个带有许多参数的大组件：它是一个**宿主（h
 例如，每个执行单元插件就是这样在译码器生成逻辑之前，把自己的操作码注册到译码器中的。右边的代码以缩小的形式展示了这种模式：一个插件拥有一个寄存器，其他插件向它添加增量，拥有者插件只在所有人都表态之后才生成求和逻辑。
 
 在 Verilog 中你只会看到一个模块，其名称反映了各个插件（`CounterPlugin_logic_value`……）：插件是 Scala 的结构，而不是 RTL 层次。
+
+### API 详解
+
+| API | 含义 |
+|---|---|
+| `PluginHost` | 插件的容器；`host.asHostOf(p1, p2, …)` 登记插件 |
+| `class P extends FiberPlugin` | 一个插件；可以访问宿主和其他插件 |
+| `host[Other]` | 找到该类型的插件（在 *setup* 或 *build* 期间） |
+| `val logic = during build new Area { }` | 插件的硬件，在所有 `setup` 结束**之后**构建 |
+| `during setup { }` | 预备性的登记：向其他插件提出请求、`retain()` |
+| `Lock()` 及 `retain()`、`release()`、`await()` | “我没做完之前别往下走”：在 `setup` 中持有，数据齐全后释放 |
+| `Retainer()` | 类似锁，但允许多个同时持有（`val h = retainer(); … h.release()`） |
+| `Handle[T]` 与 `soon(...)` | **将会存在**的值：使用者会一直等到它被赋值；由 `Fiber build` 这个 fiber 解析 |
+
+共同的主线是：**展开顺序不等于书写顺序**：每个插件都是一个 *fiber*（展开期的协程），在需要尚未就绪的信息时挂起。所以在 VexiiRiscv 这样的内核里，译码器必须等*所有*执行单元登记完各自的操作码后才能构建自己的逻辑：没有人显式写出这个顺序，是锁强制实现的。
+
+插件与前面几课的 Pipeline API 结合使用：每个插件把自己的 `Payload` 和逻辑加到 `fetch`、`decode`、`execute` 节点上，去掉插件就去掉了相应的硬件和 Payload。具体的方法名会随版本变化：权威来源是文档的 *Plugin* 页面和 VexiiRiscv 中较小的插件。
+
 @@task
 `CounterPlugin` 在每个周期把 `increments` 中注册的所有增量相加，但要等到*持有*（用锁）它的插件都完成之后才进行。`StepBy` 插件注册了一个增量。
 

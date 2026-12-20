@@ -60,6 +60,6 @@ Do not expose it on a network interface.
 ## Contents
 
 - `tour_server.py`: the server
-- `../web/`: the tour itself (31 lessons in English, Italian and Chinese, with output
+- `../web/`: the tour itself (38 lessons in English, Italian and Chinese, with output
   precompiled with SpinalHDL v1.15.0 and Verilator 5.020)
 - `../web/vendor/`: CodeMirror 5.65.18 (MIT licence)

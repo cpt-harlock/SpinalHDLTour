@@ -1,6 +1,6 @@
 # A Tour of SpinalHDL
 
-An interactive tour of [SpinalHDL](https://github.com/SpinalHDL/SpinalHDL) in the style of [*A Tour of Go*](https://go.dev/tour/): 31 short lessons, each with the theory and an exercise on the left, a Scala editor on the right, and the **generated Verilog** and elaboration **console** below it.
+An interactive tour of [SpinalHDL](https://github.com/SpinalHDL/SpinalHDL) in the style of [*A Tour of Go*](https://go.dev/tour/): 38 short lessons, each with the theory and an exercise on the left, a Scala editor on the right, and the **generated Verilog** and elaboration **console** below it.
 
 - **Real output.** Every starter and every solution has been compiled with SpinalHDL v1.15.0 (Scala 2.12.18) and, for the simulation lessons, Verilator 5.020. What the page shows is the real output, not mocked up.
 - **Three languages.** English (default), Italian and Chinese, selectable from the header (`?lang=en|it|zh` also works).
@@ -49,6 +49,7 @@ Requirements: Python 3.8+, a JDK 17 or 21 (scala-cli can fetch one), [scala-cli]
 | `build_lessons.py` | Compiles every starter/solution, captures Verilog and console output, renders the Markdown and writes `web/lessons.js` |
 | `tools/gen_schemes.py` | Generates the simplified SVG diagrams used in the pipeline lesson, in each language |
 | `tools/run_scala_cli.sh` | The executor used by `build_lessons.py` (scala-cli + Maven Central) |
+| `firmware/` | C sources, linker script and Makefile of the firmware used by the co-simulation lessons (needs `riscv64-unknown-elf-gcc`) |
 | `web/` | The page: `index.html`, the generated `lessons.js`, and CodeMirror in `vendor/` |
 | `runner/` | The local server that compiles the code from the editor |
 | `Makefile` | Shortcuts: `make lessons`, `make serve`, `make zip` |

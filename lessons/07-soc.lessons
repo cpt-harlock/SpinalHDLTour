@@ -21,6 +21,30 @@ Ogni chiamata aggiunge una voce alla mappa dei registri; la factory genera la lo
 APB3 è il bus più semplice della famiglia AMBA: transazioni in due fasi (`PSEL` poi `PENABLE`), nessun burst, ideale per periferiche lente come GPIO, UART e timer. Nei SoC di SpinalHDL (Briey, Murax, e le periferiche usate con VexRiscv/VexiiRiscv) è usato esattamente così, dietro un bridge dal bus principale.
 
 Se hai bisogno anche della documentazione automatica della mappa registri (header C, HTML), c'è un'alternativa più ricca: **RegIf** (`BusInterface`), citata nella guida.
+
+### Le API in dettaglio
+
+Dopo aver visto le chiamate più comuni, ecco il quadro completo di `BusSlaveFactory`:
+
+| Chiamata | Effetto |
+|---|---|
+| `read(that, address, bitOffset)` | il bus legge `that` all'indirizzo `address` |
+| `write(that, address, bitOffset)` | una scrittura assegna `that` (che deve essere un registro: tu scegli *quando* cambia) |
+| `readAndWrite(that, address, bitOffset)` | entrambe |
+| `createReadWrite(tipo, address)`, `createReadOnly`, `createWriteOnly` | **creano** il registro e lo restituiscono; `init(v)` ne imposta il reset |
+| `drive(that, address)` / `driveAndRead` | pilota un segnale esistente da un registro scrivibile |
+| `nonStopWrite(that, bitOffset)` | `that` segue sempre i dati della scrittura del bus |
+| `onWrite(address) { }` / `onRead(address) { }` | esegue logica a ogni accesso: azzeramenti, contatori di letture, effetti collaterali |
+| `createAndDriveFlow(tipo, address)` | un `Flow` che emette un dato a ogni scrittura (è la TX di una UART: la usa la lezione di co-simulazione) |
+| `driveFlow(flow, address)` | idem su un `Flow` esistente |
+| `readStreamNonBlocking(stream, address, validBitOffset, payloadBitOffset)` | una lettura "estrae" da uno `Stream`; il bit `valid` dice se il dato è valido |
+| `doBitsAccumulationAndClearOnRead(that, address)` | bit "sticky": OR di ciò che accade, azzerati alla lettura |
+| `readMultiWord` / `writeMultiWord` | un valore più largo del bus su più parole consecutive |
+| `writeMemWordAligned(mem, base)`, `readSyncMemWordAligned(mem, base)` | espongono una `Mem` come regione di memoria del bus |
+| `busDataWidth` | larghezza del bus, per i calcoli generici |
+
+Il fatto che la stessa periferica funzioni su qualunque bus è il motivo per cui il corpo si scrive una volta: cambiando `Apb3SlaveFactory(io.apb)` in `AxiLite4SlaveFactory(...)` (o `WishboneSlaveFactory`, `BmbSlaveFactory`) il resto non cambia. La lezione successiva presenta **RegIf**, l'alternativa che in più documenta la mappa.
+
 @@task
 Una periferica "LED e pulsanti" a 32 bit:
 
@@ -81,6 +105,155 @@ object Main extends App {
 }
 
 @@@@ lesson
+@@ id: regif
+@@ title: RegIf: mappa registri con documentazione
+@@ section: Verso il SoC
+@@ kind: esercizio
+@@ docs: RegIf|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Libraries/Bus/regif.html
+@@ guide: §7 The standard library — Writing a peripheral: BusSlaveFactory and RegIf
+@@theory
+`BusSlaveFactory` (lezione precedente) è snella ma la mappa dei registri esiste solo nel codice. **RegIf** (`spinal.lib.bus.regif`) descrive invece la mappa a livello di *registro e campo*, e da quella stessa descrizione genera **documentazione**: header C, pagina HTML, SystemRDL/RALF. Il firmware e l'hardware non possono più divergere perché nascono dalla stessa fonte.
+
+```scala
+val busif = Apb3BusInterface(io.apb, (0x00, 256 Byte))     // finestra di indirizzi
+
+val CTRL   = busif.newReg(doc = "Control")                 // prossimo offset libero (0x00)
+val enable = CTRL.field(Bool(), AccessType.RW, resetValue = 0, doc = "timer enable")
+val mode   = CTRL.field(Bits(2 bits), AccessType.RW, resetValue = 0, doc = "0 one-shot, 1 periodic")
+
+val STATUS = busif.newReg(doc = "Status")
+val fired  = STATUS.field(Bool(), AccessType.W1C, resetValue = 0, doc = "expired (write 1 to clear)")
+```
+
+- `newReg(doc)` alloca il registro successivo, `newRegAt(address, doc)` a un indirizzo preciso;
+- `field(tipo, accesso, resetValue, doc)` aggiunge un campo, impacchettato dal bit meno significativo; i bit non usati diventano `reserved` (anche esplicito: `reserved(5 bits)`; `fieldAt(pos, ...)` per la posizione);
+- il valore restituito è il **segnale** che il tuo hardware legge (campi RW) o che *pilota* (campi RO o impostati dall'hardware): `busyF := io.busy | enable`, `when(expire) { fired := True }`.
+
+I tipi di accesso (28) sono il vero valore di RegIf, perché sono quelli che un firmware si aspetta:
+
+| Accesso | Scrittura | Lettura |
+|---|---|---|
+| `RW` | memorizza | invariato |
+| `RO` | ignorata | valore dell'hardware |
+| `W1C` | 1 azzera il bit | invariato (tipico per i flag di interrupt) |
+| `W1S`, `W1T` | 1 imposta / inverte | invariato |
+| `RC`, `RS` | ignorata | **azzera / imposta** tutti i bit dopo la lettura |
+| `WO` | memorizza | errore |
+| `W1P`, `W1I` | impulso di un ciclo (registrato / combinatorio) | invariato |
+| `HSRW`, `RWHS`, `W1CHS` | set hardware e scrittura software con priorità diversa | |
+| `ROV` | ignorata | costante |
+
+Alla fine `busif.accept(CHeaderGenerator("timer", "TIMER"))` scrive `timer.h` con gli offset (`#define TIMER_PERIOD 0x0004`), le maschere dei campi e una `union` C per ogni registro; `HtmlGenerator`, `DocRalf`, `DocSystemRdl`, `DocJson`, `DocSVHeader` producono altre viste. L'header è esattamente ciò che include il firmware: nelle lezioni di co-simulazione lo vedrai in azione.
+
+RegIf ha anche una **interrupt factory** (`val irq = busif.interruptFactory("IRQ", trigA, trigB)`: genera i registri standard RAW/FORCE/MASK/STATUS e restituisce la linea di interrupt) e gestisce più bus (`Apb3BusInterface`, `AxiLite4BusInterface`, `WishboneBusInterface`, …) con lo stesso corpo.
+@@task
+Il timer è già descritto con RegIf: guarda `timer.h` nell'output. Aggiungi un registro `COUNT` (sola lettura, 32 bit) che espone il valore corrente di `counter`, descritto con `AccessType.RO`; inseriscilo **tra** `PERIOD` e `STATUS`. Rigenera e osserva come gli offset di `STATUS` slittano in `timer.h` e come la `union` di `COUNT` compare nell'header.
+@@starter
+import spinal.core._
+import spinal.lib._
+import spinal.lib.bus.amba3.apb._
+import spinal.lib.bus.regif._
+import spinal.lib.bus.misc.SizeMapping
+
+case class TimerRegs() extends Component {
+  val io = new Bundle {
+    val apb  = slave(Apb3(Apb3Config(addressWidth = 8, dataWidth = 32)))
+    val irq  = out Bool()
+    val busy = in  Bool()          // example hardware status
+  }
+  // register block: 0x00..0xFF on the APB
+  val busif = Apb3BusInterface(io.apb, (0x00, 256 Byte))
+
+  val CTRL = busif.newReg(doc = "Control")
+  val enable = CTRL.field(Bool(), AccessType.RW, resetValue = 0, doc = "timer enable")
+  val irqEn  = CTRL.field(Bool(), AccessType.RW, resetValue = 0, doc = "interrupt enable")
+  val mode   = CTRL.field(Bits(2 bits), AccessType.RW, resetValue = 0, doc = "0 one-shot, 1 periodic")
+
+  val PERIOD = busif.newReg(doc = "Period in clock cycles")
+  val period = PERIOD.field(UInt(32 bits), AccessType.RW, resetValue = 1000, doc = "reload value")
+
+  val STATUS = busif.newReg(doc = "Status")
+  val busyF  = STATUS.field(Bool(), AccessType.RO, resetValue = 0, doc = "counter running")
+  val fired  = STATUS.field(Bool(), AccessType.W1C, resetValue = 0, doc = "expired (write 1 to clear)")
+
+  // the "hardware side"
+  val counter = Reg(UInt(32 bits)) init(0)
+  val expire  = False
+  val oneShotDone = mode === 0 && fired
+  when(enable && !oneShotDone) {
+    counter := counter + 1
+    when(counter === period) { counter := 0; expire := True }
+  }
+  busyF := io.busy | enable
+  when(expire) { fired := True }
+  io.irq := fired && irqEn
+
+  // documentation generated from the very same description
+  busif.accept(CHeaderGenerator("timer", "TIMER"))
+  busif.accept(HtmlGenerator("timer", "Timer registers"))
+}
+
+object Main extends App {
+  SpinalVerilog(TimerRegs())
+  println("=== timer.h ===")
+  println(scala.io.Source.fromFile("timer.h").getLines().mkString("\n"))
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+import spinal.lib.bus.amba3.apb._
+import spinal.lib.bus.regif._
+import spinal.lib.bus.misc.SizeMapping
+
+case class TimerRegs() extends Component {
+  val io = new Bundle {
+    val apb  = slave(Apb3(Apb3Config(addressWidth = 8, dataWidth = 32)))
+    val irq  = out Bool()
+    val busy = in  Bool()          // example hardware status
+  }
+  // register block: 0x00..0xFF on the APB
+  val busif = Apb3BusInterface(io.apb, (0x00, 256 Byte))
+
+  val CTRL = busif.newReg(doc = "Control")
+  val enable = CTRL.field(Bool(), AccessType.RW, resetValue = 0, doc = "timer enable")
+  val irqEn  = CTRL.field(Bool(), AccessType.RW, resetValue = 0, doc = "interrupt enable")
+  val mode   = CTRL.field(Bits(2 bits), AccessType.RW, resetValue = 0, doc = "0 one-shot, 1 periodic")
+
+  val PERIOD = busif.newReg(doc = "Period in clock cycles")
+  val period = PERIOD.field(UInt(32 bits), AccessType.RW, resetValue = 1000, doc = "reload value")
+
+  val COUNT = busif.newReg(doc = "Current counter value (read only)")
+  val countF = COUNT.field(UInt(32 bits), AccessType.RO, resetValue = 0, doc = "counter")
+
+  val STATUS = busif.newReg(doc = "Status")
+  val busyF  = STATUS.field(Bool(), AccessType.RO, resetValue = 0, doc = "counter running")
+  val fired  = STATUS.field(Bool(), AccessType.W1C, resetValue = 0, doc = "expired (write 1 to clear)")
+
+  // the "hardware side"
+  val counter = Reg(UInt(32 bits)) init(0)
+  val expire  = False
+  val oneShotDone = mode === 0 && fired
+  when(enable && !oneShotDone) {
+    counter := counter + 1
+    when(counter === period) { counter := 0; expire := True }
+  }
+  countF := counter
+  busyF := io.busy | enable
+  when(expire) { fired := True }
+  io.irq := fired && irqEn
+
+  // documentation generated from the very same description
+  busif.accept(CHeaderGenerator("timer", "TIMER"))
+  busif.accept(HtmlGenerator("timer", "Timer registers"))
+}
+
+object Main extends App {
+  SpinalVerilog(TimerRegs())
+  println("=== timer.h ===")
+  println(scala.io.Source.fromFile("timer.h").getLines().mkString("\n"))
+}
+
+@@@@ lesson
 @@ id: mini-soc
 @@ title: Un mini SoC: decoder APB
 @@ section: Verso il SoC
@@ -105,6 +278,32 @@ Apb3Decoder(
 È la struttura di Murax, il piccolo SoC di riferimento di VexRiscv: CPU → bridge → `Apb3Decoder` → GPIO, UART, timer. Nel tuo SoC su ULX3S o Artix la parte "CPU" sarà VexiiRiscv, ma la parte periferiche si scrive esattamente così.
 
 Le periferiche possono essere tue (come la lezione precedente) o della libreria: `Apb3Gpio`, `Apb3UartCtrl`, timer, controller SPI e I²C sono già pronti in `spinal.lib`.
+
+### Le API in dettaglio
+
+Le tre mappature di indirizzi:
+
+| Tipo | Significato |
+|---|---|
+| `SizeMapping(base, size)` | finestra `[base, base+size)`; `base` allineato a una potenza di due ≥ `size` per un decoder efficiente |
+| `SingleMapping(addr)` | un solo indirizzo |
+| `MaskMapping(base, mask)` | gli indirizzi per cui `(addr & mask) == base` (es. `MaskMapping(0x40, 0xF0)` = `0x40–0x4F`) |
+
+`Apb3Decoder(master, slaves)` genera la logica di selezione e il mux delle risposte; `Apb3Router` fa lo stesso con più master in competizione. Per l'accoppiamento tra bus diversi esistono i **bridge** (per esempio `Apb3ToBmb`) e gli adattatori di larghezza: la CPU parla un bus ad alte prestazioni, le periferiche uno semplice.
+
+I bus della libreria, e a cosa servono:
+
+| Bus | Pacchetto | Ruolo tipico |
+|---|---|---|
+| `Apb3` | `spinal.lib.bus.amba3.apb` | periferiche lente (UART, GPIO, timer) |
+| `Axi4`, `AxiLite4`, `Axi4Shared` | `spinal.lib.bus.amba4.axi` / `axilite` | memoria, DMA, IP del vendor |
+| `PipelinedMemoryBus` | `spinal.lib.bus.simple` | cmd/rsp minimale, usato da Murax |
+| `Bmb` | `spinal.lib.bus.bmb` | bus parametrizzabile di SpinalHDL, usato da SaxonSoc |
+| `Wishbone` | `spinal.lib.bus.wishbone` | IP LiteX e OpenCores |
+| `tilelink` | `spinal.lib.bus.tilelink` | sistemi coerenti; usato dai SoC NaxRiscv/VexiiRiscv |
+
+Blocchi già pronti utili a un SoC con CPU: `Apb3UartCtrl`/`UartCtrl` (console), `Apb3Gpio`, `Clint` (timer macchina e interrupt software), `PlicMapper` (interrupt esterni), `SpiXdrMasterCtrl` (flash SPI, anche XIP), controller SDRAM in `spinal.lib.memory.sdram`, `VgaCtrl`, la debug module RISC-V con TAP JTAG. Mettere insieme un SoC significa soprattutto *collegare questi pezzi con decoder e bridge*; il codice originale lo scrivi solo per ciò che ti distingue.
+
 @@task
 Il toplevel espone un bus APB3 con 12 bit di indirizzo. Istanzia **due** periferiche `LedButtons` (quella della lezione precedente, già inclusa) e mappale a `0x000` e `0x100`, 256 byte ciascuna, con `Apb3Decoder`. I LED delle due periferiche escono concatenati su `leds` (16 bit), i pulsanti sono condivisi.
 @@starter
@@ -210,6 +409,24 @@ Il meccanismo, in `spinal.lib.misc.plugin`:
 È così che, per esempio, ogni plugin di esecuzione registra i propri opcode presso il decoder prima che il decoder generi la sua logica. Il codice a destra mostra il pattern in piccolo: un plugin possiede un registro, altri plugin vi aggiungono incrementi, e il plugin proprietario genera la somma solo quando tutti hanno parlato.
 
 Nel Verilog vedrai un solo modulo con nomi che riflettono i plugin (`CounterPlugin_logic_value`…): i plugin sono struttura Scala, non gerarchia RTL.
+
+### Le API in dettaglio
+
+| API | Significato |
+|---|---|
+| `PluginHost` | contenitore dei plugin; `host.asHostOf(p1, p2, …)` li registra |
+| `class P extends FiberPlugin` | un plugin; ha accesso all'host e agli altri plugin |
+| `host[Altro]` | trova il plugin di quel tipo (nell'elaborazione del *setup* o *build*) |
+| `val logic = during build new Area { }` | l'hardware del plugin, costruito **dopo** la fine di tutti i `setup` |
+| `during setup { }` | registrazioni preliminari: richieste ad altri plugin, `retain()` |
+| `Lock()` con `retain()`, `release()`, `await()` | "non andate avanti finché non ho finito": si trattiene in `setup`, si rilascia quando i dati sono completi |
+| `Retainer()` | come il lock, ma con più trattenute simultanee (`val h = retainer(); … h.release()`) |
+| `Handle[T]` e `soon(...)` | un valore **che esisterà**: chi lo usa aspetta il momento in cui viene assegnato; il fiber `Fiber build` lo risolve |
+
+Il filo conduttore è che **l'ordine di elaborazione non è l'ordine di scrittura**: ciascun plugin è un *fiber* (una coroutine dell'elaboratore) che si sospende quando ha bisogno di un'informazione non ancora pronta. Per questo in un core come VexiiRiscv il decoder può costruire la propria logica solo dopo che *tutti* gli execution unit hanno registrato i propri opcode: nessuno scrive esplicitamente l'ordine, lo impongono i lock.
+
+I plugin si combinano con la Pipeline API della lezione precedente: ogni plugin aggiunge i propri `Payload` e la propria logica ai nodi `fetch`, `decode`, `execute`, e togliere il plugin toglie l'hardware e i Payload corrispondenti. I nomi esatti dei metodi cambiano tra le versioni: la fonte autorevole è la pagina *Plugin* della documentazione e i plugin piccoli di VexiiRiscv.
+
 @@task
 Il `CounterPlugin` somma a ogni ciclo tutti gli incrementi registrati in `increments`, ma solo dopo che i plugin che lo hanno *trattenuto* (con il lock) hanno finito. Il plugin `StepBy` ne registra uno.
 

@@ -27,6 +27,29 @@ when(t) { t.clear(); ... }   // t è un Bool: vero dopo N cicli
 Il numero di cicli si calcola **in Scala** dalla frequenza: la ULX3S ha un oscillatore a 25 MHz, quindi mezzo secondo sono 12 500 000 cicli. Puoi anche scrivere `Timeout(500 ms)`: SpinalHDL converte usando la frequenza dichiarata del clock domain (`ClockDomain.current.frequency`), che imposti con `SpinalConfig(defaultClockDomainFrequency = FixedFrequency(25 MHz))`.
 
 Per un LED usa sempre valori parametrici: in simulazione vorrai contare fino a 10, non fino a 12 milioni.
+
+### Le API in dettaglio
+
+| API | Significato |
+|---|---|
+| `Counter(n)`, `Counter(start, end)`, `Counter(32 bits)` | `n` valori 0..n-1; intervallo **inclusivo**; larghezza fissa |
+| `c.value`, `c.valueNext` | valore attuale / del ciclo successivo (un `UInt`; il `Counter` si usa anche direttamente: `c + 1`, `c === 3`) |
+| `c.increment()`, `c.decrement()`, `c.clear()` | comandi; chiamali in un `when` o in modo incondizionato (più comandi nello stesso ciclo vengono fusi) |
+| `c.willIncrement`, `c.willClear` | `Bool`: nel ciclo corrente c'è stato un comando |
+| `c.willOverflow`, `c.willOverflowIfInc` | vero quando il contatore **sta per** tornare all'inizio (la seconda versione ignora se c'è un `increment()`) |
+| `CounterFreeRun(n)` | si incrementa sempre: il divisore di frequenza |
+| `Timeout(cycles)`, `Timeout(500 ms)` | `Bool` (stato) che sale dopo N cicli; `clear()`, `clearWhen(c)`; internamente un `CounterFreeRun` e un registro |
+
+Il pattern per eccellenza è il **prescaler + contatore**: un impulso ogni millisecondo che fa avanzare un contatore a 32 bit.
+
+```scala
+val tick   = CounterFreeRun(clockHz / 1000).willOverflow   // un ciclo di impulso ogni ms
+val millis = Counter(32 bits)
+when(tick) { millis.increment() }
+```
+
+`willOverflow` è un impulso di **un solo ciclo**: è il modo corretto di abilitare logica più lenta senza creare un secondo clock (un clock derivato da un contatore, invece, crea un nuovo dominio con tutti i problemi della lezione sul CDC).
+
 @@task
 Un blinker per 8 LED su una scheda a 25 MHz:
 
@@ -112,6 +135,37 @@ val fsm = new StateMachine {
 - esistono anche `StateDelay` (stato che aspetta N cicli) e FSM annidate.
 
 Un trasmettitore UART 8N1 è l'esempio perfetto, e ti servirà davvero per la console del tuo SoC: start bit a 0, 8 bit dati **LSB first**, stop bit a 1, ognuno lungo `clockHz / baud` cicli. Il dato arriva su uno `Stream`: accetti un byte solo quando sei in `idle`.
+
+### Le API in dettaglio
+
+| API | Significato |
+|---|---|
+| `new StateMachine { ... }` | contenitore: dentro dichiari gli stati; genera enumerazione, registro di stato e `switch` |
+| `new State`, `new State with EntryPoint` | stato; quello con `EntryPoint` è lo stato di partenza (o `setEntry(s)`) |
+| `s.whenIsActive { }` | logica combinatoria **a ogni ciclo** in cui `s` è attivo |
+| `s.onEntry { }`, `s.onExit { }` | eseguiti nel ciclo in cui si entra / si esce |
+| `s.whenIsNext { }` | eseguito nel ciclo **prima** di entrare in `s`: comodo per preparare un'uscita registrata |
+| `goto(s)` | transizione; vale l'ultimo `goto` eseguito nel ciclo (come ogni assegnazione) |
+| `exit()` | in una FSM annidata: la FSM figlia termina e il padre prosegue |
+| `isActive(s)`, `isEntering(s)`, `isExiting(s)` | `Bool` da usare fuori dagli stati (anche in altre parti del componente) |
+| `new StateDelay(n)` | stato che aspetta `n` cicli (anche `500 us`) poi *completa*: si usa con `s.whenCompleted { goto(...) }` |
+| `new StateFsm(fsm)` | stato che contiene un'altra FSM; completa quando quella termina |
+| `new StateParallelFsm(a, b)` | esegue più FSM in parallelo; completa quando hanno finito tutte |
+| `fsm.setEncoding(binaryOneHot)` | codifica degli stati (`binarySequential` è il default; anche `graySequential`) |
+
+Esempio con `StateDelay`, che evita contatori scritti a mano:
+
+```scala
+val fsm = new StateMachine {
+  val idle  = new State with EntryPoint
+  val pause = new StateDelay(100)               // 100 cicli
+  idle.whenIsActive { when(io.go) { goto(pause) } }
+  pause.whenCompleted { goto(idle) }
+}
+```
+
+Due avvertenze. (1) `onEntry`/`onExit` sono scritti **combinatori**: le assegnazioni a un `Reg` dentro `onEntry` avvengono nel ciclo della transizione, non in quello dopo. (2) Una FSM *registra* lo stato ma non le uscite: se vuoi `txd` senza glitch, assegnalo a un `Reg` dentro `whenIsActive` (o calcolalo da `isActive` e registralo con `RegNext`).
+
 @@task
 Completa il trasmettitore. Hai già il generatore di *tick* di baud (`tick` vale 1 per un ciclo ogni `divider` cicli, e si riallinea con `restart`). Gli stati sono `idle`, `start`, `data`, `stop`:
 
@@ -250,6 +304,34 @@ Strumenti utili:
 - `setBlackBoxName` / `setDefinitionName` per adattare i nomi.
 
 Nell'esempio una PLL generica produce un clock più veloce e un segnale `locked`; il resto del progetto gira nel nuovo dominio, tenuto in reset finché la PLL non è agganciata. È lo schema di partenza di qualunque toplevel per la ULX3S (lì il primitive reale è `EHXPLLL`, con parametri calcolati da `ecppll`).
+
+### Le API in dettaglio
+
+| API | Significato |
+|---|---|
+| `addGeneric("NOME", valore)` | `parameter`/`generic` Verilog/VHDL: `Int`, `Boolean`, `String`, `BigInt`, `Bool`, `Bits` |
+| `setDefinitionName("nome")` | nome del modulo da istanziare (default: il nome della classe) |
+| `noIoPrefix()` | le porte compaiono senza `io_` (indispensabile per i primitive del vendor) |
+| `mapClockDomain(cd, clock, reset, enable)` | collega un `ClockDomain` alle porte `clock`/`reset`; `mapCurrentClockDomain(clock = io.clk, reset = io.rst)` usa il dominio corrente |
+| `addRTLPath("rtl/x.v")` | registra il file sorgente: serve alla simulazione (Verilator lo compila insieme al resto) e al file lista per la sintesi |
+| `inout(Analog(Bool()))` | porta bidirezionale (pad, bus tristate); si collega con `<>` |
+
+Le porte `inout` sono il caso tipico dei pad di I/O. Con `Analog` non si può leggere o scrivere con `:=`: l'unica operazione ammessa è collegare due terminali con `<>`, e il pad reale (un primitive del vendor, per esempio `BB` di Lattice) decide il verso con il suo ingresso `T`:
+
+```scala
+class BB_PAD extends BlackBox {
+  val io = new Bundle {
+    val I = in Bool();  val T = in Bool()
+    val O = out Bool(); val B = inout(Analog(Bool()))
+  }
+  noIoPrefix()
+  setDefinitionName("BB")
+}
+// nel componente:  io.pad <> bb.io.B
+```
+
+**Attenzione alla simulazione.** Verilator simula una `BlackBox` solo se ha il sorgente (`addRTLPath`); per i primitive del vendor (PLL, pad) di solito si scrive un **modello di simulazione** o si sostituisce la blackbox con una versione in SpinalHDL nei test.
+
 @@task
 È un esempio: eseguilo e guarda come la blackbox appare nel Verilog, con i suoi `parameter` e senza prefissi sulle porte. Nota anche il reset del dominio derivato, costruito da `!locked`.
 @@starter
@@ -291,3 +373,364 @@ case class Top() extends Component {
 object Main extends App {
   SpinalVerilog(Top().setDefinitionName("ulx3s_top"))
 }
+
+@@@@ lesson
+@@ id: pipeline-api
+@@ title: Pipeline API: stadi, Payload e link
+@@ section: Libreria
+@@ kind: esercizio
+@@ docs: Pipeline|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Libraries/Pipeline/introduction.html
+@@ docs: Pipeline — Node|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Libraries/Pipeline/node.html
+@@ guide: §7 The standard library — The Pipeline API
+@@theory
+Quando una pipeline cresce (una CPU, un datapath DSP) scrivere a mano i registri tra gli stadi diventa il problema principale: un valore calcolato nello stadio 1 e usato nello stadio 4 va portato avanti da due registri intermedi che *devi ricordarti di scrivere*; spostare il moltiplicatore di uno stadio vuol dire rifare tutto il cablaggio; `valid`/`ready`/flush vanno replicati ovunque. La **Pipeline API** (`spinal.lib.misc.pipeline`, dalla 1.10; è la base di VexiiRiscv) separa *cosa* si calcola da *dove* sono i registri.
+
+Quattro concetti:
+
+| Concetto | Cos'è |
+|---|---|
+| `Payload[T]` | un **nome** (chiave) per un valore che viaggia lungo la pipeline; non è ancora un segnale |
+| `Node` | uno "strato" della pipeline: ha `valid`/`ready`/`cancel` e, per ogni Payload usato lì, un segnale |
+| `Link` | collega due nodi: solo fili (`DirectLink`), con registri (`StageLink`), con registro sul `ready` (`S2mLink`), con controllo di flusso (`CtrlLink`) |
+| `Builder` | percorre i link e **genera** registri, arbitraggio e instradamento dei Payload |
+
+Nel codice a destra: tre nodi `n0, n1, n2` e due `StageLink`. La logica di uno stadio si scrive in una `new nX.Area { ... }`: lì dentro un `Payload` si converte implicitamente nel segnale che quel Payload ha *in quel nodo*, quindi `PROD := A * B` si legge "nello stadio 0, PROD vale A per B". Nota che `C` viene letto solo nello stadio 1 ma scritto nel nodo 0: nessuno lo ha cablato attraverso il link. Lo fa il `Builder`: nel Verilog compare un registro `n1_C`. Se nessuno stadio successivo leggesse un Payload, non verrebbe portato avanti: **si paga solo ciò che si usa**.
+
+Il bordo con il mondo esterno si collega a `Stream` con `node.driveFrom(stream) { (node, payload) => ... }` (ingresso) e `node.driveTo(stream) { (payload, node) => ... }` (uscita), che gestiscono anche `valid` e `ready`. Se non sono `Stream`, `node.valid`, `node.ready` si pilotano direttamente.
+
+I segnali di controllo di un nodo seguono le convenzioni degli Stream, e sono creati **solo se qualcuno li usa** (se nessuno legge `ready`, non c'è logica di back-pressure):
+
+| Segnale | Significato |
+|---|---|
+| `valid`, `ready`, `cancel` | scrivibili: transazione presente, a valle può accettare, la transazione viene eliminata |
+| `isValid`, `isReady` | sola lettura (usali per *leggere* senza creare logica) |
+| `isFiring` | `valid && ready && !cancel`: la transazione avanza, **usalo per aggiornare lo stato** |
+| `isMoving` | `valid && (ready \|\| cancel)`: il nodo sarà vuoto al ciclo dopo |
+
+Per una CPU serve di più: `CtrlLink` è uno stadio che può fermarsi, svuotarsi o inoltrare dati:
+
+| Metodo | Effetto |
+|---|---|
+| `haltWhen(c)` | stallo: azzera `up.ready` e `down.valid` |
+| `throwWhen(c)` | flush: scarta la transazione (es. salto preso) |
+| `duplicateWhen(c)` / `terminateWhen(c)` | ripete la transazione / la nasconde a valle |
+| `link.bypass(PAYLOAD) := v` | sovrascrive un Payload tra `up` e `down`: è il **forwarding** degli operandi |
+
+Infine `StagePipeline`/`StageCtrlPipeline` creano nodi e link per pipeline lineari, indicizzati per numero di stadio: spostare un'operazione di stadio diventa cambiare un indice (è così che VexiiRiscv rende il piazzamento delle unità una *configurazione*).
+@@task
+La pipeline calcola `a*b+c` su tre nodi. Aggiungi un **quarto nodo** `n3` e un `StageLink` `l23`, e uno stadio 2 che *satura* il risultato a 1000 (nuovo Payload `SAT`; usa `when(SUM > 1000) { ... } otherwise { ... }`). L'uscita deve essere `SAT` e il modello di riferimento nel test diventa `min(a*b+c, 1000)`. Osserva nel Verilog quali registri compaiono: `C` esiste solo tra n0 e n1, `SUM` tra n1 e n2, ecc.
+@@starter
+import spinal.core._
+import spinal.core.sim._
+import spinal.lib._
+import spinal.lib.misc.pipeline._
+
+case class Operands() extends Bundle {
+  val a, b, c = UInt(8 bits)
+}
+
+// out = a * b + c, in three pipeline nodes: n0 (input), n1 (after the multiplier), n2 (after the adder)
+case class Mac() extends Component {
+  val io = new Bundle {
+    val up   = slave  Stream(Operands())
+    val down = master Stream(UInt(17 bits))
+  }
+
+  // Payload = a *name* for a value that travels along the pipeline (not a signal yet)
+  val A, B, C = Payload(UInt(8 bits))
+  val PROD    = Payload(UInt(16 bits))
+  val SUM     = Payload(UInt(17 bits))
+
+  val n0, n1, n2 = Node()
+  val l01 = StageLink(n0, n1)       // register between n0 and n1
+  val l12 = StageLink(n1, n2)       // register between n1 and n2
+
+  // boundaries: from the input Stream into n0, from n2 to the output Stream
+  n0.driveFrom(io.up) { (node, p) =>
+    node(A) := p.a
+    node(B) := p.b
+    node(C) := p.c
+  }
+  n2.driveTo(io.down) { (p, node) => p := node(SUM) }
+
+  // the logic of a stage is an Area bound to its node: inside, A means "A seen at n0"
+  val stage0 = new n0.Area {
+    PROD := A * B
+  }
+  val stage1 = new n1.Area {
+    SUM := PROD +^ C          // C was never mentioned in the link: the Builder carries it from n0 to n1
+  }
+
+  Builder(l01, l12)
+}
+
+object Main extends App {
+  val compiled = SimConfig.withWave.compile(Mac())
+  compiled.doSim { dut =>
+    val cd = dut.clockDomain
+    cd.forkStimulus(10)
+    dut.io.up.valid #= false
+    dut.io.down.ready #= true
+    cd.waitSampling(2)
+
+    val expected = scala.collection.mutable.Queue[Int]()
+    val inputs = Seq((3, 4, 5), (10, 10, 10), (255, 255, 255), (0, 7, 9), (1, 1, 1))
+    // driver: one transaction per cycle (the pipeline accepts a new one every cycle)
+    val driver = fork {
+      for ((a, b, c) <- inputs) {
+        dut.io.up.valid #= true
+        dut.io.up.payload.a #= a; dut.io.up.payload.b #= b; dut.io.up.payload.c #= c
+        expected.enqueue(a * b + c)
+        cd.waitSamplingWhere(dut.io.up.ready.toBoolean)
+      }
+      dut.io.up.valid #= false
+    }
+    // monitor: compare every transaction that leaves the pipeline
+    var got = 0
+    cd.onSamplings {
+      if (dut.io.down.valid.toBoolean && dut.io.down.ready.toBoolean) {
+        val r = dut.io.down.payload.toInt
+        val e = expected.dequeue()
+        assert(r == e, s"result $r, expected $e")
+        println(s"result $r (expected $e)")
+        got += 1
+      }
+    }
+    driver.join()
+    cd.waitSampling(10)
+    assert(got == inputs.size, s"only $got results")
+    println(s"ok: $got results")
+  }
+}
+@@solution
+import spinal.core._
+import spinal.core.sim._
+import spinal.lib._
+import spinal.lib.misc.pipeline._
+
+case class Operands() extends Bundle {
+  val a, b, c = UInt(8 bits)
+}
+
+// out = min(a * b + c, 1000): n0 multiplies, n1 adds, n2 saturates, n3 is the output
+case class Mac() extends Component {
+  val io = new Bundle {
+    val up   = slave  Stream(Operands())
+    val down = master Stream(UInt(17 bits))
+  }
+
+  // Payload = a *name* for a value that travels along the pipeline (not a signal yet)
+  val A, B, C = Payload(UInt(8 bits))
+  val PROD    = Payload(UInt(16 bits))
+  val SUM     = Payload(UInt(17 bits))
+  val SAT     = Payload(UInt(17 bits))
+
+  val n0, n1, n2, n3 = Node()
+  val l01 = StageLink(n0, n1)       // register between n0 and n1
+  val l12 = StageLink(n1, n2)       // register between n1 and n2
+  val l23 = StageLink(n2, n3)
+
+  // boundaries: from the input Stream into n0, from n2 to the output Stream
+  n0.driveFrom(io.up) { (node, p) =>
+    node(A) := p.a
+    node(B) := p.b
+    node(C) := p.c
+  }
+  n3.driveTo(io.down) { (p, node) => p := node(SAT) }
+
+  // the logic of a stage is an Area bound to its node: inside, A means "A seen at n0"
+  val stage0 = new n0.Area {
+    PROD := A * B
+  }
+  val stage1 = new n1.Area {
+    SUM := PROD +^ C          // C was never mentioned in the link: the Builder carries it from n0 to n1
+  }
+
+  val stage2 = new n2.Area {
+    when(SUM > 1000) { SAT := 1000 } otherwise { SAT := SUM }
+  }
+
+  Builder(l01, l12, l23)
+}
+
+object Main extends App {
+  val compiled = SimConfig.withWave.compile(Mac())
+  compiled.doSim { dut =>
+    val cd = dut.clockDomain
+    cd.forkStimulus(10)
+    dut.io.up.valid #= false
+    dut.io.down.ready #= true
+    cd.waitSampling(2)
+
+    val expected = scala.collection.mutable.Queue[Int]()
+    val inputs = Seq((3, 4, 5), (10, 10, 10), (255, 255, 255), (0, 7, 9), (1, 1, 1))
+    // driver: one transaction per cycle (the pipeline accepts a new one every cycle)
+    val driver = fork {
+      for ((a, b, c) <- inputs) {
+        dut.io.up.valid #= true
+        dut.io.up.payload.a #= a; dut.io.up.payload.b #= b; dut.io.up.payload.c #= c
+        expected.enqueue(scala.math.min(a * b + c, 1000))
+        cd.waitSamplingWhere(dut.io.up.ready.toBoolean)
+      }
+      dut.io.up.valid #= false
+    }
+    // monitor: compare every transaction that leaves the pipeline
+    var got = 0
+    cd.onSamplings {
+      if (dut.io.down.valid.toBoolean && dut.io.down.ready.toBoolean) {
+        val r = dut.io.down.payload.toInt
+        val e = expected.dequeue()
+        assert(r == e, s"result $r, expected $e")
+        println(s"result $r (expected $e)")
+        got += 1
+      }
+    }
+    driver.join()
+    cd.waitSampling(10)
+    assert(got == inputs.size, s"only $got results")
+    println(s"ok: $got results")
+  }
+}
+
+@@@@ lesson
+@@ id: spinalconfig
+@@ title: Generare l'RTL: SpinalConfig, nomi e assertion
+@@ section: Libreria
+@@ kind: esercizio
+@@ docs: Generate RTL|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Data%20types/index.html
+@@ docs: SpinalConfig|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Other%20language%20features/index.html
+@@ guide: §8 Generating RTL and simulating — SpinalConfig options
+@@theory
+`SpinalVerilog(Top())` usa i valori di default. Per un progetto vero (quello che porti su Vivado, su ULX3S o in un flusso ASIC) li cambi con **`SpinalConfig`**, un case class di opzioni:
+
+| Opzione | Effetto |
+|---|---|
+| `mode = Verilog / SystemVerilog / VHDL` | linguaggio generato (`SystemVerilog` mantiene le `assert`) |
+| `targetDirectory = "hw/gen"` | cartella di uscita |
+| `oneFilePerComponent = true` | un file per componente invece di un file unico |
+| `defaultConfigForClockDomains = ClockDomainConfig(...)` | tipo e polarità di reset di **tutti** i domini (`resetKind = SYNC/ASYNC`, `resetActiveLevel = LOW/HIGH`) |
+| `defaultClockDomainFrequency = FixedFrequency(25 MHz)` | frequenza nota: abilita `Timeout(500 ms)` e simili |
+| `removePruned = true` | elimina i segnali inutilizzati dall'RTL |
+| `anonymSignalPrefix = "tmp"` | prefisso dei segnali anonimi (`_zz_` di default) |
+| `setDefinitionName("nome")` (sul componente) | nome del modulo Verilog |
+
+Si usa così: `SpinalConfig(...).generate(Top())`, che restituisce un `SpinalReport` (con `toplevelName`, `printPruned()` per sapere cosa è stato eliminato…). Nella pratica un progetto ha **un** oggetto di configurazione condiviso da generazione e simulazione (`SimConfig.withConfig(config)`), così RTL e test usano lo stesso reset.
+
+**Nomi.** I nomi Scala dei `val` diventano nomi RTL, quindi nominare bene aiuta il debug in GTKWave e in Vivado. Se serve: `sig.setName("nome")`, `setPartialName`, `component.setName("u_fast")` per l'istanza. Con `addAttribute("keep")` o `addAttribute("mark_debug", "true")` passi attributi all'RTL (per non far ottimizzare un segnale, o per l'ILA di Vivado). Un segnale che nessuno legge viene comunque *rimosso*: gli attributi non lo salvano.
+
+**Assertion e report hardware.** `assert(cond, "messaggio", severity = NOTE|WARNING|ERROR|FAILURE)` e `report(Seq("x = ", x))` generano controlli e stampe **a tempo di simulazione** nel Verilog (le vedi nel file generato). Non confonderle con l'`assert` Scala senza `Bool`, che gira a *elaborazione* e controlla i parametri del tuo generatore. Una severità `FAILURE` ferma la simulazione.
+@@task
+Il progetto genera SystemVerilog con reset sincrono attivo basso, un file per componente. Cambia la configurazione perché produca: **Verilog**, reset **asincrono attivo alto**, **un solo file** e il top rinominato `blinky_top`. Guarda nel Verilog come cambiano `always @(posedge clk ...)` e l'uso di `reset`.
+@@starter
+import spinal.core._
+import spinal.lib._
+
+case class Blinker(bits: Int) extends Component {
+  val io = new Bundle {
+    val en    = in  Bool()
+    val led   = out Bool()
+    val pulse = out Bool()
+  }
+  val timer  = Reg(UInt(bits bits)) init(0)
+  val spare  = Reg(UInt(4 bits)) init(0)       // nobody reads it: will be pruned
+  when(io.en) { timer := timer + 1 }
+  io.led := timer.msb
+
+  val tick = (timer === 0 && io.en).setName("tick_pulse")   // a readable name in the RTL
+  io.pulse := tick
+  tick.addAttribute("keep")                                  // "do not optimize away" for the vendor tool
+
+  // *hardware* assertion: becomes a simulation-time check in the generated code
+  assert(!(timer === (1 << bits) - 1 && !io.en), "stuck at max with enable low", severity = NOTE)
+  report(Seq("blinker timer = ", timer))
+}
+
+case class Top() extends Component {
+  val io = new Bundle {
+    val en   = in  Bool()
+    val leds  = out Bits(2 bits)
+    val pulse = out Bool()
+  }
+  val fast = Blinker(4)
+  val slow = Blinker(8)
+  fast.setName("u_fast")
+  slow.setName("u_slow")
+  fast.io.en := io.en
+  slow.io.en := io.en
+  io.leds  := slow.io.led ## fast.io.led
+  io.pulse := slow.io.pulse
+}
+
+object Main extends App {
+  val config = SpinalConfig(
+    mode = SystemVerilog,
+    targetDirectory = ".",
+    oneFilePerComponent = true,                       // one .sv per component
+    removePruned = true,                              // drop unused signals
+    defaultConfigForClockDomains = ClockDomainConfig(
+      resetKind = SYNC,                               // synchronous reset
+      resetActiveLevel = LOW                          // active-low
+    ),
+    anonymSignalPrefix = "tmp"                        // instead of _zz_
+  )
+  val rpt = config.generate(Top().setDefinitionName("SocTop"))
+  rpt.printPruned()
+  println("generated: " + rpt.toplevelName)
+}
+@@solution
+import spinal.core._
+import spinal.lib._
+
+case class Blinker(bits: Int) extends Component {
+  val io = new Bundle {
+    val en    = in  Bool()
+    val led   = out Bool()
+    val pulse = out Bool()
+  }
+  val timer  = Reg(UInt(bits bits)) init(0)
+  val spare  = Reg(UInt(4 bits)) init(0)       // nobody reads it: will be pruned
+  when(io.en) { timer := timer + 1 }
+  io.led := timer.msb
+
+  val tick = (timer === 0 && io.en).setName("tick_pulse")   // a readable name in the RTL
+  io.pulse := tick
+  tick.addAttribute("keep")                                  // "do not optimize away" for the vendor tool
+
+  // *hardware* assertion: becomes a simulation-time check in the generated code
+  assert(!(timer === (1 << bits) - 1 && !io.en), "stuck at max with enable low", severity = NOTE)
+  report(Seq("blinker timer = ", timer))
+}
+
+case class Top() extends Component {
+  val io = new Bundle {
+    val en   = in  Bool()
+    val leds  = out Bits(2 bits)
+    val pulse = out Bool()
+  }
+  val fast = Blinker(4)
+  val slow = Blinker(8)
+  fast.setName("u_fast")
+  slow.setName("u_slow")
+  fast.io.en := io.en
+  slow.io.en := io.en
+  io.leds  := slow.io.led ## fast.io.led
+  io.pulse := slow.io.pulse
+}
+
+object Main extends App {
+  val config = SpinalConfig(
+    mode = Verilog,
+    targetDirectory = ".",
+    oneFilePerComponent = false,                      // everything in one file
+    removePruned = true,                              // drop unused signals
+    defaultConfigForClockDomains = ClockDomainConfig(
+      resetKind = ASYNC,                              // asynchronous reset
+      resetActiveLevel = HIGH                         // active-high
+    ),
+    anonymSignalPrefix = "tmp"                        // instead of _zz_
+  )
+  val rpt = config.generate(Top().setDefinitionName("blinky_top"))
+  rpt.printPruned()
+  println("generated: " + rpt.toplevelName)
+}
+

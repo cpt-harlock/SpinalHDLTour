@@ -32,6 +32,28 @@ SpinalSim 用 **Scala** 编写测试平台（testbench），而设计在真正�
 本教程的**本地运行器**在安装了 Verilator 的情况下也能运行仿真。在这个发布的页面上，你看到的是用 Verilator 5.020 得到的真实仿真输出。
 
 一个开始时容易让人困惑的细节：在 `waitSampling()` 之后，你读到的是被时钟沿**采样**到的值，也就是寄存器更新*之前*的值。这与电路中另一个触发器看到的情形相同。所以，如果计数器原来是 3，这个时钟沿把它变成 4，那么在 `waitSampling()` 之后你读到的仍然是 3；要到下一个时钟沿才会看到 4。参考模型必须考虑到这一点（本课的参考答案展示了做法）。
+
+### API 详解
+
+**`SimConfig` 的选项：** `withWave`（VCD）、`withFstWave`（FST，更紧凑）、`withConfig(spinalConfig)`（使用与 RTL 相同的配置）、`allOptimisation`、`workspacePath("...")`，以及仿真器：`withVerilator`（默认）、`withIVerilog`、`withGhdl`、`withVCS`。
+
+| 信号访问 | 含义 |
+|---|---|
+| `b.toBoolean`、`x.toInt`、`x.toLong`、`x.toBigInt`、`e.toEnum` | **读取**值 |
+| `b #= true`、`x #= 42`、`x #= BigInt("0123", 16)`、`e #= Enum.s0` | **写入**值 |
+| `x.randomize()` | 随机值 |
+| `x.simSetAll()` | 全 1（全 0 请用 `#= 0`） |
+
+| 时钟域激励 | 含义 |
+|---|---|
+| `cd.forkStimulus(period)` | 生成时钟和复位（复位保持 16 个周期） |
+| `ClockDomain(dut.io.clk, dut.io.rst).forkStimulus(10)` | 为由顶层端口驱动的时钟域提供激励 |
+| `cd.clockToggle()`、`risingEdge()`、`fallingEdge()` | 手动控制时钟 |
+| `cd.assertReset()` / `deassertReset()` | 手动控制复位 |
+| `cd.forkSimSpeedPrinter(秒数)` | 打印每秒千周期数 |
+
+在 `waitSampling` 之后读取被边沿采样的状态、再写入输入，规则同上：仿真器会缓冲写入，并在*delta 周期*结束时应用，避免测试平台与设计之间的竞争。Scala 的 `assert` 是普通的测试平台检查；*硬件*断言请参见 `SpinalConfig` 一课。
+
 @@task
 *寄存器*一课中的模 N 计数器已经包含在内。写一个测试，要求：
 
@@ -64,6 +86,21 @@ s"ok: inviati $sent valori, $expected pari ricevuti in ordine" ::: s"ok: sent $s
 “随机 driver + Scala 模型 + monitor + scoreboard” 的方案与 UVM 验证相同，而代码行数只有十分之一。两侧都加入随机停顿，你就能发现直接测试找不到的握手 bug（数据丢失或重复）。
 
 driver 在两个数据之间还有随机延迟（`transactionDelay`），用来改变输入侧的压力。
+
+### API 详解
+
+| 类 | 构造方式与有用的参数 |
+|---|---|
+| `StreamDriver(stream, cd) { p => ...; true }` | 函数填充 payload，有数据时返回 `true`；`driver.transactionDelay = () => n` 设置数据之间的间隔；`setFactor(f)` 调整 `valid` 的概率 |
+| `StreamDriver.queue(stream, cd)` | 返回 `(driver, 队列)`：把函数 `p => ...` 入队，每次传输执行一个 |
+| `StreamDriver.fromIterable(stream, cd, values)` | 发送列表中的元素 |
+| `StreamReadyRandomizer(stream, cd)` | 随机的 `ready`；用 `setFactor(0.9f)`、`setFactorPeriodically(n)` 让压力随时间变化 |
+| `StreamMonitor(stream, cd) { p => }` | 每次传输（`valid && ready`）时的回调 |
+| `FlowMonitor(flow, cd) { p => }` / `FlowDriver` | `Flow`（无 `ready`）的对应物 |
+| `ScoreboardInOrder[T]()` | `pushRef(x)`、`pushDut(x)`；`check()` 立即验证，`checkEmptiness()` 在结束时检查队列为空；比较使用 `==`（可以用 Scala 的 `case class`） |
+
+使测试有效的三个因素*都是随机的*：数据、驱动的延迟和消费者的 `ready`。仿真器的种子在每次运行时都会打印（`Start ... test simulation with seed 765151890`），因此失败可以重现。对于非 `Stream` 的接口，方法是一样的：遵守协议的驱动、监视器、模型。
+
 @@task
 *Stream 上的流水线、FIFO 与过滤器*一课中的过滤器已包含在内。补全测试：
 
@@ -73,22 +110,173 @@ driver 在两个数据之间还有随机延迟（`transactionDelay`），用来�
 - 最后等待 scoreboard 收齐所有数据，并调用 `checkEmptiness()`。
 
 @@@@ lesson
+@@ id: sim-thread
+@@ title: 仿真：线程、回调与超时
+@@ section: 仿真
+@@theory
+基础课展示的是线性测试。真正的测试有**多个并发角色**（生产者、消费者、不变量检查器），并且要在同一份硬件上**反复运行**。SpinalSim 对这两点都有工具。
+
+**编译一次，仿真多次。** 慢的部分是 Verilator（几秒，SoC 则可能几分钟）：`val compiled = SimConfig.withWave.compile(Dut())` 只执行一次；之后 `compiled.doSim("name") { dut => ... }` 可以启动任意多个测试（每个有自己的波形文件 `name.vcd`）。`doSim` 在主线程返回时结束；`doSimUntilVoid` 只有在有人调用 `simSuccess()` 或 `simFailure()` 时才结束。
+
+**线程。** `fork { ... }` 创建并发的仿真线程，返回带有 `join()` 的对象。它们不是并行运行的操作系统线程，而是协程，**只有在等待时**（`waitSampling`、`sleep`、`waitUntil`）才交出控制权，因此不需要锁，并且在给定种子下结果是确定的。示例里生产者和消费者是两个 `fork`；两者都结束后测试才结束。
+
+**等待。** 除了 `cd.waitSampling(n)`：
+
+| API | 含义 |
+|---|---|
+| `cd.waitSamplingWhere(cond)` | 等待第一个使 `cond` 为真的边沿（等待握手的正确方式：`valid && ready`） |
+| `cd.waitSamplingWhere(timeout)(cond)` | 同上，但超过 `timeout` 个周期则报错 |
+| `cd.waitRisingEdge()`、`waitFallingEdge()` | 原始时钟边沿，即使复位有效也可用 |
+| `waitUntil(cond)`、`sleep(t)` | 等待任意条件 / 等待以仿真单位计的时间 |
+
+**用回调代替线程。** 每个周期检查一个不变量并不需要带 `while(true)` 的线程：`cd.onSamplings { ... }` 注册的代码会在每个有效边沿运行（还有 `onNextSampling`、`onRisingEdges`、`onSamplingWhile` 等）。开销更小，也不会“忘记等待”。
+
+**查看 DUT 内部。** 默认情况下，测试平台只能看到 `io` 信号。`sig.simPublic()`（在组件里）使内部信号可通过 `dut.sig` 访问；`Mem` 也一样（下一课）。
+
+**超时。** 卡住的测试（永远无法完成的握手）不能无限运行：`SimTimeout(t)` 会让它在 `t` **个时间单位**后失败（`forkStimulus(10)` 时一个周期是 10 个单位，所以 100000 个周期就是 `100000 * 10`）。
+
+**一个重要细节：** `#=` 的写入在当前 *delta 周期*结束时才生效，而不是立即生效；而在 `waitSampling` 之后立刻读取信号时，看到的是**被该边沿采样的值**（见基础课）。所以先设置 `valid`、再调用 `waitSamplingWhere(ready)` 的驱动是正确的：传输发生在两者都为高的那个边沿。
+@@task
+测试里有三个概率固定的场景。请增加**第四个场景** “stalled”：消费者在最初 100 个周期完全停住（`ready` 始终为 0），之后全速运行。为此 `popProb` 要变成周期的函数（`Int => Double`）：需要一个周期计数器，可以在 `onSamplings` 回调里更新。检查最大占用达到 4/4，并且没有数据丢失。
+
+@@@@ lesson
+@@ id: sim-apb
+@@ title: 仿真总线：Apb3Driver 与对存储器的直接访问
+@@ section: 仿真
+@@replace
+// bloccante: ritorna quando la transazione è completa ::: // 阻塞：事务完成后返回
+// restituisce un BigInt ::: // 返回 BigInt
+// nel componente ::: // 在组件中
+// nel test: nessun ciclo di clock ::: // 在测试中：不消耗时钟周期
+// lettura diretta ::: // 直接读取
+@@theory
+要验证一个基于寄存器的外设，你不会想手动驱动 `PSEL/PENABLE/PWDATA`：`spinal.lib.bus.amba3.apb.sim.Apb3Driver` 会替你完成协议。
+
+{{code:1}}
+
+`read` 和 `write` **会消耗时钟周期**（APB 有建立相和访问相，并且 `PREADY` 为低时驱动会等待）：仿真时间真的在前进，这在协同仿真中会用到。其他总线的 `...sim` 包里也有对应物：AXI4-Lite 的 `AxiLite4Driver`，AXI4 的 `Axi4Master` 和 `AxiMemorySim`（充当 AXI4 从机的存储器模型），BMB 的 `BmbDriver`/`BmbMemoryAgent`；以及可在不驱动总线的情况下观察它的 `Apb3Monitor`。
+
+**存储器的“后门”。** 通过总线向 RAM 装载 64 个字需要 64 次事务。当装载本身不是你要验证的对象时，可以直接写入模型：
+
+{{code:2}}
+
+这就是预装载程序存储器（后面的课会在概念上用到）或检查最终内容的机制。注意*时序*：通过总线的写入在事务结束**之后**的边沿才落地，所以用 `getBigInt` 偷看之前要先 `waitSampling()` 一次（测试里已经这样做）。
+
+于是外设的验证方案变成：寄存器的 **Scala 模型**（`Array` 或 `Map`）、**随机流量**（读写混合）、每次读取时**比较**。这与 Stream 课里的“驱动 + 模型 + 检查器”方案相同，只是接口换成了总线。
+
+如果外设用 RegIf 描述了文档，还可以直接用 `.h` 里的同一批偏移生成测试：地址不应该写两遍。
+@@task
+测试已经验证了寄存器、后门和“写入 + 后门检查”。请增加**第四项随机流量检查**：500 次操作，每次随机选择：写 RAM 的一个字、读一个字（与 `Array[Int]` 模型比较）、对寄存器 `scratch`（`0x004`）先写后读。如果想证明测试有效，可以在 DUT 里人为引入一个 bug（例如交换两个地址），看看 `assert` 的报错信息。
+
+@@@@ lesson
+@@ id: cosim-fw
+@@ title: 固件协同仿真（1）：CPU 在 Scala 中，外设在 RTL 中
+@@ section: 固件协同仿真
+@@replace
+RAM del testbench ::: 测试平台的 RAM
+1 istruzione = 1 ciclo di clock (cd.waitSampling) ::: 1 条指令 = 1 个时钟周期 (cd.waitSampling)
+// polling: aspetta la periferica ::: // 轮询：等待外设
+/* ... fibonacci ... */ ::: /* ... 斐波那契 ... */
+# immagine grezza, a partire da 0x0 ::: # 原始映像，从 0x0 开始
+@@theory
+**协同仿真**指在拿到开发板之前，让**真实的软件**（用 RISC-V 工具链编译的 C 固件）运行在硬件模型上。这是发现*集成*错误最快的办法：`.h` 里的偏移写错、状态寄存器的位放错了位置、驱动没有等待 `busy` 标志。共有三种架构，最好都了解：
+
+| 架构 | CPU | 外设 | 适用场景 |
+|---|---|---|---|
+| **A. 测试平台里的 ISS**（本课） | 用 Scala 写的指令集解释器（或 Spike、QEMU……） | Verilator 中的 **RTL** | 验证外设和驱动；速度快，CPU 不是被测对象 |
+| **B. 完整 SoC 的 RTL** | RTL 的 VexiiRiscv / VexRiscv | RTL | 同时验证 CPU 和存储系统；固件装入仿真 RAM（`Mem.setBigInt`、`$readmemh`、ELF 加载器）；较慢 |
+| **C. 锁步（lock-step）** | RTL | RTL | 逐条指令把 RTL 与参考模型（通常是 Spike）比较：用于验证 CPU 本身，VexRiscv/NaxRiscv/VexiiRiscv 这一系列项目采用（见其仓库） |
+
+这里做 **A**，因为一切都容易看懂，而且对写外设的人最有用。结构如下：
+
+{{code:1}}
+
+ISS 是一个 Scala 类（约 100 行），执行 RV32I：从 RAM（一个 `Array[Byte]`）取指、译码、执行。对 `>= 0x10000000` 地址的访问不会碰 RAM，而是变成对 DUT 的 **APB 事务**（`apb.read/write`）。时间是一致的，因为每条指令都会调用 `cd.waitSampling()`，APB 事务消耗真实的周期：固件里的 `while (UART_BUSY & 1)` 持续的时间，恰好等于 RTL 中 busy 持续的时间。
+
+外设 `FwPeriph`（已包含，与前面几课一样用 `Apb3SlaveFactory` 编写）有：`0x00` TXDATA（写入即发送一个字节；线路保持 *busy* 20 个周期）、`0x04` STATUS（位 0 = busy）、`0x08` EXIT（固件写入退出码）、`0x0C` MTIME（自由运行计数器）、`0x10` MTIMECMP（中断一课使用）。
+
+**固件**是使用内存映射寄存器的普通 C 代码；用 `-march=rv32i` 既不需要 libc，也不需要特殊的 `main`：
+
+{{code:2}}
+
+`volatile` 至关重要：它告诉编译器每次访问都有副作用，不能被删除或重排。一个小的 `start.S` 负责设置栈、调用 `main`，并把返回值写入 EXIT 寄存器；链接脚本把 `.text` 放在地址 0。编译命令：
+
+{{code:3}}
+
+`.bin`（140 个 32 位字）已经作为 `Firmware.hello` 嵌入右侧代码：在你自己的项目里应当从文件读取（`Files.readAllBytes`），而不是粘贴。注意 `-lgcc`：RV32I 没有对 `unsigned` 做 `%` 和 `/` 的指令（缺少 M 扩展），编译器会用 `libgcc` 的函数代替，它们在 ISS 上与其他代码一样运行。
+
+**监视器。** 发送到“线路”上的字节和退出码，通过对 DUT 的 `Flow` 输出使用 `FlowMonitor` 来观察：把字节收集到一个 `StringBuilder` 里，最后打印出来，于是测试显示的固件控制台输出，就和你在串口上看到的一样。
+@@task
+测试平台已经有时钟、APB 驱动，以及控制台和退出码监视器。缺少把 CPU **连接**到 DUT 的两部分：
+
+1. 一个 `Mmio` 对象（`read(addr)` 和 `write(addr, v)`），把 MMIO 访问转发给 `apb.read` / `apb.write`（偏移用 `addr & 0xFF`，并注意符号：`BigInt(v.toLong & 0xFFFFFFFFL)`）；
+2. 创建 `new Rv32i(ramBytes = 16 * 1024, mmio = ..., tick = () => cd.waitSampling())`，用 `loadWords(Firmware.hello)` 装载，并写一个循环 `while (exitCode.isEmpty) cpu.step()`（对指令数加一个安全上限）。
+
+最后打印指令数和周期数（`simTime()` 以仿真单位计，每周期十个单位），并检查输出以 `Hello from RV32I firmware` 开头、退出码为 0。
+
+@@@@ lesson
+@@ id: cosim-irq
+@@ title: 固件协同仿真（2）：中断、时间与 CSR
+@@ section: 固件协同仿真
+@@replace
+// dove saltare ::: // 跳转目标
+// riarma: abbassa anche la linea irq ::: // 重新装填：同时拉低 irq 线
+// prima scadenza ::: // 第一次到期
+// abilita il timer ::: // 使能定时器
+// abilita gli interrupt ::: // 使能中断
+/* ... stampa quando ticks cambia ... */ ::: /* ... ticks 变化时打印 ... */
+@@theory
+上一课的固件是*同步*的：读、写、等待。真正的问题出现在**中断**上：硬件在任意位置打断代码，处理程序修改共享状态，两个事件之间的时间取决于 RTL。忽略中断的 ISS 无法验证这些，所以我们为它加上 RISC-V 机器模式所需的最小集合。
+
+**ISS 需要什么。**
+
+| 元素 | 作用 |
+|---|---|
+| CSR `mstatus`（位 `MIE`=3，`MPIE`=7） | 全局使能；进入陷阱时 `MPIE ← MIE`，`MIE ← 0` |
+| CSR `mie`（位 `MTIE`=7） | 使能定时器中断 |
+| CSR `mtvec`、`mepc`、`mcause` | 处理程序地址、保存的 pc、原因（`0x80000007` = 定时器） |
+| `csrrw/csrrs/csrrc` 指令（及立即数形式） | 原子地读写 CSR |
+| `mret` | 从陷阱返回：`pc ← mepc`，`MIE ← MPIE` |
+| `wfi` | “等待中断”：ISS 让时钟继续走 |
+| `irq` 线 | 从 DUT 读取（`dut.io.irq.toBoolean`），**在每条指令之前**：若 `MIE && MTIE && irq` 就进入陷阱 |
+
+顺序与规范一致：中断在*两条指令之间*被响应，`mepc` 指向下一条要执行的指令，处理程序以 `mret` 结束。右侧 ISS 代码（`readCsr/writeCsr/trap`）几乎是这张表的逐字翻译。
+
+**固件一侧。** 编译器会帮你写处理程序：`__attribute__((interrupt("machine")))` 会保存并恢复寄存器，并以 `mret` 结束。
+
+{{code:1}}
+
+用 `-march=rv32i_zicsr` 编译（`csr*` 指令属于单独的扩展）。`ticks` 上的 `volatile` 是必须的：这个变量会在 `main` 流程“背后”改变。这次协同仿真能立刻发现两个经典错误：忘记重新装填 `MTIMECMP`（中断会不停触发），以及处理程序与 `main` 在没有保护的情况下修改同一个变量所引起的竞争。
+
+**外设。** `io.irq := mtime >= cmp`：组合比较器，电平触发（保持为高，直到固件移动 `cmp`）。如果是脉冲，只在两条指令之间检查中断线的 ISS 就可能漏掉它：这也是时间模型重要的原因之一。
+
+**验证时间。** 有了共同的时钟，就能做出仅对软件做“功能”测试时无法做出的断言：每次进入陷阱都会被记录（`trapCycles`），测试检查周期是否等于编程值（`PERIOD = 300` 个 `mtime` 周期）加上 ISS 的延迟。右侧代码的输出会像在串口上一样打印四个 `tick`；增加 `main` 的负载（更多 `puts`）可以看到延迟的变化。
+@@task
+用**时序检查**扩展测试：
+
+1. 在 ISS 中加入 `val trapCycles = ArrayBuffer[Long]()`，并在 `trap(...)` 中记录 `simTime() / 10`（当前时钟周期）；
+2. 在 `main` 中计算相邻进入时刻的差，打印各时刻和差值，并检查至少有 4 次进入，且每个间隔在 300 到 340 个周期之间。
+
+然后回答：间隔是 **310** 个周期，而不是 300。多出的 10 个周期从哪里来？（提示：处理程序用 `MTIME + PERIOD` 重新装填：它*什么时候*读取 `MTIME`？）应该怎样写重新装填，才能使平均周期恰好等于 `PERIOD` 而不产生漂移？（`MTIMECMP = MTIMECMP + PERIOD`：相对于上一次到期时刻，而不是当前时间。）注意这里的固件是预编译的：要试这个改动，需要工具链和理论部分的命令。
+
+@@@@ lesson
 @@ id: prossimi-passi
 @@ title: 接下来去哪里
 @@ section: 仿真
 @@replace
 // stop, dati, start ::: // stop、数据、start
 @@theory
-你已经见识了这门语言的核心：类型、组合与时序逻辑、时钟域、数据结构、层次结构、接口、标准库、总线、插件和仿真。右边的代码把许多部分组合在一起：一个小型顶层，它从 `Stream` 接收字节，放入 FIFO，再通过 UART 发送出去，并带一个活动指示 LED。它几乎就是一个可以直接用到开发板上的“回显（echo）”。
+你已经看过这门语言的核心：类型、组合与时序逻辑、时钟域、数据结构、层次结构、接口、标准库、Pipeline API、总线、插件、仿真以及固件协同仿真。右侧代码把许多部分放在一起：一个小的顶层，通过 `Stream` 接收字节，放入 FIFO，再经 UART 发送，并带有活动指示 LED。它几乎就是可以上板的“回显”设计。
 
 要继续深入，按对你的 SoC 项目的有用程度排序：
 
-1. 我们写的**实用指南**（*SpinalHDL: A Practical Guide*）：关于 *Pipeline API*（`spinal.lib.misc.pipeline`）和 *Plugins and Fiber* 的章节，是通向 VexiiRiscv 代码的直接桥梁。
-2. **VexiiRiscv 的代码**：从 `VexiiRiscv.scala` 和最小的插件（`IntAluPlugin`、`SrcPlugin`）入手，旁边放着本教程。
-3. **Murax / Briey**（在 VexRiscv 中）：带有 APB、UART、GPIO 的完整 SoC，可作为外设部分的范例。
-4. **形式验证**：SpinalHDL 可以为 SymbiYosys 生成属性（`FormalConfig`），对你 SoC 中的 FIFO 和仲裁器很有用。
-5. **更严肃的仿真**：`SimConfig.withFstWave`、在同一个已编译模型上运行多个测试、与固件 C 代码的联合仿真。
+1. **实用指南**（*SpinalHDL: A Practical Guide*）：剩下的章节有 *Formal verification*、*Common pitfalls and idioms*（最常见的展开错误，逐条列出）、*Elaboration-time programming* 和 *BlackBoxes and FPGA integration*。
+2. **VexiiRiscv 的代码**：从 `VexiiRiscv.scala` 和最小的插件（`IntAluPlugin`、`SrcPlugin`）开始，旁边放着 Pipeline API 和插件两课。
+3. **Murax / Briey**（在 VexRiscv 中）：带 APB、UART、GPIO 的完整 SoC，可作为外设部分的范本。
+4. **形式验证**：SpinalHDL 可为 SymbiYosys 生成属性（`FormalConfig`）：`assert`、`assume`、`cover`、`past(x)`、`rose/fell`、`initstate()`。对你的 SoC 里的 FIFO、仲裁器和总线协议来说，这是合适的工具，因为随机测试总会留下没见过的情形。
+5. **协同仿真的下一步**：用 RTL 的 CPU（Verilator 中的 Murax 或 VexiiRiscv）替换 ISS，通过 `Mem.setBigInt` 或 ELF 加载器把程序装入仿真 RAM。控制台和退出寄存器保持不变，所以**同一份固件和同一个测试**无需修改即可运行，只是速度慢得多。然后是与 Spike 的锁步比较，以及通过仿真 JTAG 用 GDB 调试。
+6. **更严肃的仿真**：`SimConfig.withFstWave`，在同一个已编译模型上运行多个测试，用 `AxiMemorySim` 对接 AXI4 主机，用 `SparseMemory` 模拟大容量存储器。
 
-当然还有：带着本地运行器回到各课，试着把东西弄坏。SpinalHDL 的错误信息是极好的老师。
+当然，还要回到各课，用本地运行器试着把东西弄坏。SpinalHDL 的报错是很好的老师。
 @@task
 运行这个示例。使用本地运行器，试着修改 FIFO 的深度或波特率，或者把 `UartTx` 替换成你在状态机一课中写的那个。
