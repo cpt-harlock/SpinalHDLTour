@@ -615,6 +615,157 @@ object Main extends App {
 }
 
 @@@@ lesson
+@@ id: formal
+@@ title: Verifica formale con SymbiYosys
+@@ section: Simulazione
+@@ kind: esercizio
+@@ docs: Formal verification|https://spinalhdl.github.io/SpinalDoc-RTD/master/SpinalHDL/Formal%20verification/index.html
+@@ guide: §8 Generating RTL and simulating — Formal verification
+@@theory
+Un test di simulazione prova che il design funziona **per gli stimoli che hai provato**. La verifica formale fa un'altra domanda: *esiste una qualunque sequenza di ingressi* che viola la proprietà? Un solver (SAT/SMT) la cerca in modo esaustivo fino a una certa profondità (**BMC**, bounded model checking) o dimostra che non può esistere (**prova per induzione**). Per FIFO, arbitri e protocolli di bus, dove i casi rari stanno negli angoli, è lo strumento giusto: SpinalHDL genera un sottoinsieme di SystemVerilog Assertions e lancia direttamente **SymbiYosys** (`sby`, nella OSS CAD Suite di YosysHQ).
+
+**Le tre istruzioni** (tutte *sincrone*: sono valutate a ogni fronte, e disattivate durante il reset, a meno di usare `ClockDomain.current.withoutReset { ... }`):
+
+| Istruzione | Ruolo |
+|---|---|
+| `assert(cond)` | **proprietà da dimostrare**: il solver cerca un controesempio |
+| `assume(cond)` | **vincolo sull'ambiente**: il solver considera solo ingressi che lo rispettano (es. "il bus non fa push e pop insieme") |
+| `cover(cond)` | **obiettivo di raggiungibilità**: il solver cerca una traccia che lo rende vero (verifica che il design non sia vacuo) |
+
+Le assunzioni vanno usate con parsimonia: ogni `assume` restringe ciò che viene verificato, e un'assunzione sbagliata fa passare dimostrazioni vuote. Per questo si accompagnano sempre con un `cover`.
+
+**Il passato.** Le proprietà sulla relazione tra cicli usano:
+
+| Primitiva | Significato |
+|---|---|
+| `past(x, n)` | `x` ritardato di `n` cicli (default 1) |
+| `rose(x)`, `fell(x)`, `changed(x)`, `stable(x)` | test sui fronti di `x` |
+| `initstate()` | vero solo nel primo ciclo |
+| `pastValid()`, `pastValidAfterReset()` | **da usare come guardia** attorno a ogni `past/rose/fell/changed/stable`: al primo ciclo il "passato" non esiste |
+| `anyseq(x)`, `anyconst(x)`, `allseq(x)`, `allconst(x)` | lasciano scegliere il valore al solver (ingressi liberi o costanti qualunque) |
+
+Convenzione utile: scrivere le proprietà in un'`Area` chiamata `formalAsserts` (e `formalAssertsMaster`/`formalAssumesSlave` sulle interfacce `IMasterSlave`), così il protocollo è verificato dalla stessa classe che lo definisce.
+
+**Lanciare la prova.** Si usa `FormalConfig`, in modo analogo a `SimConfig`:
+
+```scala
+FormalConfig.withSyncResetDefault      // il formale vuole reset sincrono
+  .withBMC(20)                         // cerca controesempi fino a 20 cicli
+  .withProve(20)                       // induzione a profondità 20
+  .withCover(20)                       // trova le tracce dei cover
+  .doVerify(Occupancy())
+```
+
+`withBMC` trova i bug (e produce un `.vcd` del controesempio); `withProve` dimostra che le proprietà valgono **sempre**, ma richiede che siano *induttive* (spesso servono invarianti ausiliari come `assert(count <= 4)` qui sotto: senza, l'induzione parte da uno stato non raggiungibile e fallisce); `withCover` verifica la raggiungibilità. Ogni modo produce una cartella con log e tracce.
+
+**Cosa fa questo runner.** Il sandbox del tour **non ha SymbiYosys**: l'esempio quindi genera soltanto il SystemVerilog con le proprietà dentro (`SpinalConfig(...).includeFormal`), che puoi leggere nel pannello Verilog (cerca `assert`, `assume`, `cover` e i registri `count_past_1`). La riga `doVerify` è commentata: sul tuo computer, con la OSS CAD Suite nel `PATH`, decommentala. **Non ho eseguito la prova**: le proprietà sono scritte con cura ma, finché non le fai girare, vanno considerate non verificate.
+@@task
+1. Aggiungi un'asserzione sullo stato iniziale: `when(initstate()) { assert(count === 0) }` (usa `ClockDomain.current.withoutReset { ... }` se vuoi che valga anche durante il reset) e osserva dove compare nel SystemVerilog.
+2. Aggiungi un `assume` che vieta `push` quando `count === 4` *nell'ingresso* (come se il bus rispettasse il protocollo) e rimuovi di conseguenza `!full` da `doPush`: è lo stesso comportamento, ma la responsabilità è passata all'ambiente. Quale versione è più sicura se qualcuno collega male il design?
+3. Sul tuo computer: introduci un bug (`full = count === 5`), lancia `withBMC(20)` e leggi il controesempio generato.
+@@starter
+import spinal.core._
+import spinal.core.formal._
+import spinal.lib._
+
+// an occupancy counter 0..4, like the one inside a 4-entry FIFO
+case class Occupancy() extends Component {
+  val io = new Bundle {
+    val push  = in  Bool()
+    val pop   = in  Bool()
+    val count = out UInt(3 bits)
+  }
+  val count = Reg(UInt(3 bits)) init(0)
+  val full  = count === 4
+  val empty = count === 0
+
+  // the environment is not allowed to push when full or pop when empty
+  val doPush = io.push && !full
+  val doPop  = io.pop  && !empty
+  when(doPush && !doPop) { count := count + 1 }
+  when(doPop && !doPush) { count := count - 1 }
+  io.count := count
+
+  // ---- properties (only generated with includeFormal) ----
+  // 1) an invariant: it holds in every reachable state
+  assert(count <= 4)
+
+  // 2) a property about consecutive cycles: guard every past(...) with pastValid()
+  when(pastValid()) {
+    when(past(doPush && !doPop)) { assert(count === past(count) + 1) }
+    when(past(doPop && !doPush)) { assert(count === past(count) - 1) }
+    when(past(doPush === doPop)) { assert(stable(count)) }
+  }
+
+  // 3) a reachability goal: the solver must show a trace that fills the FIFO
+  cover(count === 4)
+}
+
+object Main extends App {
+  // what this runner can do: generate the SystemVerilog with the properties inside
+  SpinalConfig(mode = SystemVerilog, targetDirectory = ".",
+               defaultConfigForClockDomains = ClockDomainConfig(resetKind = SYNC))
+    .includeFormal
+    .generate(Occupancy())
+
+  // with SymbiYosys installed (OSS CAD Suite), on your machine, uncomment this:
+  // FormalConfig.withSyncResetDefault.withBMC(20).withProve(20).withCover(20).doVerify(Occupancy())
+}
+@@solution
+import spinal.core._
+import spinal.core.formal._
+import spinal.lib._
+
+// an occupancy counter 0..4, like the one inside a 4-entry FIFO
+case class Occupancy() extends Component {
+  val io = new Bundle {
+    val push  = in  Bool()
+    val pop   = in  Bool()
+    val count = out UInt(3 bits)
+  }
+  val count = Reg(UInt(3 bits)) init(0)
+  val full  = count === 4
+  val empty = count === 0
+
+  // the environment is not allowed to push when full or pop when empty
+  val doPush = io.push && !full
+  val doPop  = io.pop  && !empty
+  when(doPush && !doPop) { count := count + 1 }
+  when(doPop && !doPush) { count := count - 1 }
+  io.count := count
+
+  // ---- properties (only generated with includeFormal) ----
+  // 1) an invariant: it holds in every reachable state
+  assert(count <= 4)
+
+  // 2) a property about consecutive cycles: guard every past(...) with pastValid()
+  when(pastValid()) {
+    when(past(doPush && !doPop)) { assert(count === past(count) + 1) }
+    when(past(doPop && !doPush)) { assert(count === past(count) - 1) }
+    when(past(doPush === doPop)) { assert(stable(count)) }
+  }
+
+  // 3) assumption about the *environment*: a constraint for the solver, not a check
+  //    (here: the bus never pushes and pops in the same cycle)
+  assume(!(io.push && io.pop))
+
+  // 4) a reachability goal: the solver must show a trace that fills the FIFO
+  cover(count === 4)
+  cover(count === 4 && past(count) === 3)     // ... and by filling it from 3
+}
+
+object Main extends App {
+  // what this runner can do: generate the SystemVerilog with the properties inside
+  SpinalConfig(mode = SystemVerilog, targetDirectory = ".",
+               defaultConfigForClockDomains = ClockDomainConfig(resetKind = SYNC))
+    .includeFormal
+    .generate(Occupancy())
+
+  // with SymbiYosys installed (OSS CAD Suite), on your machine, uncomment this:
+  // FormalConfig.withSyncResetDefault.withBMC(20).withProve(20).withCover(20).doVerify(Occupancy())
+}
+
+@@@@ lesson
 @@ id: cosim-fw
 @@ title: Co-simulazione del firmware (1): CPU in Scala, periferiche in RTL
 @@ section: Co-simulazione firmware
@@ -1573,10 +1724,10 @@ Hai visto il nucleo del linguaggio: tipi, logica combinatoria e sequenziale, clo
 
 Per proseguire, in ordine di utilità per il tuo progetto di SoC:
 
-1. **La guida pratica** (*SpinalHDL: A Practical Guide*): ti restano le sezioni su *Formal verification*, *Common pitfalls and idioms* (gli errori di elaborazione più frequenti, uno per uno), *Elaboration-time programming* e *BlackBoxes and FPGA integration*.
+1. **La guida pratica** (*SpinalHDL: A Practical Guide*): ti restano le sezioni su *Common pitfalls and idioms* (gli errori di elaborazione più frequenti, uno per uno), *Elaboration-time programming* e *BlackBoxes and FPGA integration*.
 2. **Il codice di VexiiRiscv**: parti da `VexiiRiscv.scala` e dai plugin più piccoli (`IntAluPlugin`, `SrcPlugin`), con le lezioni su Pipeline API e plugin accanto.
 3. **Murax / Briey** (in VexRiscv): SoC completi con APB, UART, GPIO, da usare come modello per la parte periferiche.
-4. **Formal**: SpinalHDL genera proprietà per SymbiYosys (`FormalConfig`): `assert`, `assume`, `cover`, `past(x)`, `rose/fell`, `initstate()`. È lo strumento giusto per FIFO, arbitri e protocolli di bus del tuo SoC, dove i test casuali lasciano casi non visti.
+4. **Formal**: applica la lezione sulla verifica formale ai blocchi critici del tuo SoC (FIFO, arbitri, protocolli di bus) con SymbiYosys installato in locale: lì i test casuali lasciano casi non visti.
 5. **Co-simulazione, il passo successivo**: sostituisci l'ISS con la CPU in RTL (Murax o VexiiRiscv in Verilator), caricando il programma nella RAM simulata con `Mem.setBigInt` o con un loader ELF. Console ed exit register restano identici, quindi lo **stesso firmware e lo stesso test** girano senza modifiche, a una velocità molto minore. Poi il confronto *lock-step* con Spike e il debug via GDB con un JTAG simulato.
 6. **Simulazione più seria**: `SimConfig.withFstWave`, test multipli sullo stesso modello compilato, `AxiMemorySim` per i master AXI4, `SparseMemory` per grandi memorie.
 

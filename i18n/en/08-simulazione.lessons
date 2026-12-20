@@ -169,6 +169,52 @@ If the peripheral is documented with RegIf, you can also generate the tests from
 The test already verifies registers, backdoor and write+backdoor. Add a **fourth check with random traffic**: 500 operations, each chosen at random between writing a RAM word, reading a word (compared with an `Array[Int]` model) and write+read of the `scratch` register (`0x004`). If you want to prove the test works, introduce a bug in the DUT (for instance swap two addresses) and look at the `assert` message.
 
 @@@@ lesson
+@@ id: formal
+@@ title: Formal verification with SymbiYosys
+@@ section: Simulation
+@@replace
+// il formale vuole reset sincrono ::: // formal wants a synchronous reset
+// cerca controesempi fino a 20 cicli ::: // look for counterexamples up to 20 cycles
+// induzione a profondità 20 ::: // induction at depth 20
+// trova le tracce dei cover ::: // find traces for the covers
+@@theory
+A simulation test shows that the design works **for the stimuli you tried**. Formal verification asks a different question: *does any input sequence at all* violate the property? A solver (SAT/SMT) searches exhaustively up to a given depth (**BMC**, bounded model checking) or proves that none can exist (**proof by induction**). For FIFOs, arbiters and bus protocols, where rare cases live in the corners, it is the right tool: SpinalHDL generates a subset of SystemVerilog Assertions and can run **SymbiYosys** (`sby`, part of YosysHQ's OSS CAD Suite) directly.
+
+**The three statements** (all *clocked*: evaluated at every edge, and disabled during reset unless you use `ClockDomain.current.withoutReset { ... }`):
+
+| Statement | Role |
+|---|---|
+| `assert(cond)` | a **property to prove**: the solver looks for a counterexample |
+| `assume(cond)` | a **constraint on the environment**: the solver only considers inputs that respect it (e.g. "the bus never pushes and pops together") |
+| `cover(cond)` | a **reachability goal**: the solver looks for a trace that makes it true (checks that the design is not vacuous) |
+
+Use assumptions sparingly: every `assume` restricts what is verified, and a wrong assumption makes proofs pass vacuously. That is why they always go together with a `cover`.
+
+**The past.** Properties relating different cycles use:
+
+| Primitive | Meaning |
+|---|---|
+| `past(x, n)` | `x` delayed by `n` cycles (default 1) |
+| `rose(x)`, `fell(x)`, `changed(x)`, `stable(x)` | edge tests on `x` |
+| `initstate()` | true only in the first cycle |
+| `pastValid()`, `pastValidAfterReset()` | **use as a guard** around every `past/rose/fell/changed/stable`: in the first cycle the "past" does not exist |
+| `anyseq(x)`, `anyconst(x)`, `allseq(x)`, `allconst(x)` | let the solver choose the value (free inputs, or any constant) |
+
+A useful convention: write the properties in an `Area` called `formalAsserts` (and `formalAssertsMaster`/`formalAssumesSlave` on `IMasterSlave` interfaces), so a protocol is verified by the same class that defines it.
+
+**Running the proof.** You use `FormalConfig`, much like `SimConfig`:
+
+{{code:1}}
+
+`withBMC` finds bugs (and produces a `.vcd` of the counterexample); `withProve` proves the properties hold **always**, but needs them to be *inductive* (you often need helper invariants such as the `assert(count <= 4)` below: without them induction starts from an unreachable state and fails); `withCover` checks reachability. Each mode produces a folder with logs and traces.
+
+**What this runner does.** The tour's sandbox **does not have SymbiYosys**: the example therefore only generates the SystemVerilog with the properties inside (`SpinalConfig(...).includeFormal`), which you can read in the Verilog panel (look for `assert`, `assume`, `cover` and the `count_past_1` registers). The `doVerify` line is commented out: on your machine, with the OSS CAD Suite on the `PATH`, uncomment it. **I did not run the proof**: the properties are written carefully, but until you run them they should be considered unverified.
+@@task
+1. Add an assertion on the initial state: `when(initstate()) { assert(count === 0) }` (use `ClockDomain.current.withoutReset { ... }` if you want it to hold during reset too) and see where it appears in the SystemVerilog.
+2. Add an `assume` that forbids `push` when `count === 4` *at the input* (as if the bus respected the protocol) and accordingly remove `!full` from `doPush`: same behaviour, but responsibility has moved to the environment. Which version is safer if somebody wires the design wrongly?
+3. On your machine: introduce a bug (`full = count === 5`), run `withBMC(20)` and read the generated counterexample.
+
+@@@@ lesson
 @@ id: cosim-fw
 @@ title: Firmware co-simulation (1): CPU in Scala, peripherals in RTL
 @@ section: Firmware co-simulation
@@ -270,10 +316,10 @@ You have seen the core of the language: types, combinational and sequential logi
 
 To go on, in order of usefulness for your SoC project:
 
-1. **The practical guide** (*SpinalHDL: A Practical Guide*): the sections left are *Formal verification*, *Common pitfalls and idioms* (the most frequent elaboration errors, one by one), *Elaboration-time programming* and *BlackBoxes and FPGA integration*.
+1. **The practical guide** (*SpinalHDL: A Practical Guide*): the sections left are *Common pitfalls and idioms* (the most frequent elaboration errors, one by one), *Elaboration-time programming* and *BlackBoxes and FPGA integration*.
 2. **The VexiiRiscv code**: start from `VexiiRiscv.scala` and the smallest plugins (`IntAluPlugin`, `SrcPlugin`), with the Pipeline API and plugin lessons next to you.
 3. **Murax / Briey** (in VexRiscv): complete SoCs with APB, UART, GPIO, to use as a model for the peripheral side.
-4. **Formal**: SpinalHDL generates properties for SymbiYosys (`FormalConfig`): `assert`, `assume`, `cover`, `past(x)`, `rose/fell`, `initstate()`. It is the right tool for the FIFOs, arbiters and bus protocols of your SoC, where random tests leave unseen cases.
+4. **Formal**: apply the formal verification lesson to the critical blocks of your SoC (FIFOs, arbiters, bus protocols) with SymbiYosys installed locally: that is where random tests leave unseen cases.
 5. **Co-simulation, the next step**: replace the ISS with the RTL CPU (Murax or VexiiRiscv in Verilator), loading the program into the simulated RAM with `Mem.setBigInt` or an ELF loader. Console and exit register stay identical, so the **same firmware and the same test** run unchanged, at a much lower speed. Then lock-step comparison with Spike and GDB debugging over a simulated JTAG.
 6. **More serious simulation**: `SimConfig.withFstWave`, multiple tests on the same compiled model, `AxiMemorySim` for AXI4 masters, `SparseMemory` for large memories.
 

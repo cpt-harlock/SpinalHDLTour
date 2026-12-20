@@ -169,6 +169,52 @@ driver 在两个数据之间还有随机延迟（`transactionDelay`），用来�
 测试已经验证了寄存器、后门和“写入 + 后门检查”。请增加**第四项随机流量检查**：500 次操作，每次随机选择：写 RAM 的一个字、读一个字（与 `Array[Int]` 模型比较）、对寄存器 `scratch`（`0x004`）先写后读。如果想证明测试有效，可以在 DUT 里人为引入一个 bug（例如交换两个地址），看看 `assert` 的报错信息。
 
 @@@@ lesson
+@@ id: formal
+@@ title: 用 SymbiYosys 做形式验证
+@@ section: 仿真
+@@replace
+// il formale vuole reset sincrono ::: // 形式验证需要同步复位
+// cerca controesempi fino a 20 cicli ::: // 最多搜索 20 个周期内的反例
+// induzione a profondità 20 ::: // 深度为 20 的归纳
+// trova le tracce dei cover ::: // 为 cover 找出轨迹
+@@theory
+仿真测试只能证明设计**对你试过的激励**是正确的。形式验证问的是另一个问题：*是否存在任何一种输入序列*会违反属性？求解器（SAT/SMT）会在给定深度内穷举搜索（**BMC**，有界模型检查），或者证明不存在这样的序列（**归纳证明**）。对于 FIFO、仲裁器和总线协议——罕见情形都藏在角落里——这是合适的工具：SpinalHDL 会生成 SystemVerilog 断言的一个子集，并且可以直接运行 **SymbiYosys**（`sby`，属于 YosysHQ 的 OSS CAD Suite）。
+
+**三条语句**（都是*时钟同步的*：在每个边沿求值，复位期间被禁用，除非使用 `ClockDomain.current.withoutReset { ... }`）：
+
+| 语句 | 作用 |
+|---|---|
+| `assert(cond)` | **待证明的属性**：求解器寻找反例 |
+| `assume(cond)` | **对环境的约束**：求解器只考虑满足它的输入（例如“总线不会同时 push 和 pop”） |
+| `cover(cond)` | **可达性目标**：求解器寻找使其成立的轨迹（用来检查设计不是空洞的） |
+
+要谨慎使用假设：每个 `assume` 都会缩小被验证的范围，错误的假设会让证明“空洞地”通过。所以它们总是和 `cover` 搭配使用。
+
+**过去。** 关联不同周期的属性使用：
+
+| 原语 | 含义 |
+|---|---|
+| `past(x, n)` | `x` 延迟 `n` 个周期（默认 1） |
+| `rose(x)`、`fell(x)`、`changed(x)`、`stable(x)` | 对 `x` 的边沿判断 |
+| `initstate()` | 仅在第一个周期为真 |
+| `pastValid()`、`pastValidAfterReset()` | **用作守卫**，包在每个 `past/rose/fell/changed/stable` 外面：第一个周期里“过去”并不存在 |
+| `anyseq(x)`、`anyconst(x)`、`allseq(x)`、`allconst(x)` | 让求解器选择取值（自由输入或任意常量） |
+
+一个有用的约定：把属性写在名为 `formalAsserts` 的 `Area` 里（在 `IMasterSlave` 接口上则是 `formalAssertsMaster`/`formalAssumesSlave`），这样协议就由定义它的同一个类来验证。
+
+**运行证明。** 使用 `FormalConfig`，与 `SimConfig` 很相似：
+
+{{code:1}}
+
+`withBMC` 用来找 bug（并生成反例的 `.vcd`）；`withProve` 证明属性**始终**成立，但要求属性是*可归纳的*（通常需要辅助不变量，比如下面的 `assert(count <= 4)`：没有它们，归纳会从不可达状态出发而失败）；`withCover` 检查可达性。每种模式都会生成一个包含日志和轨迹的文件夹。
+
+**本运行器做什么。** 本教程的沙箱**没有 SymbiYosys**：所以示例只生成带有属性的 SystemVerilog（`SpinalConfig(...).includeFormal`），你可以在 Verilog 面板中查看（搜索 `assert`、`assume`、`cover` 以及 `count_past_1` 寄存器）。`doVerify` 那一行被注释掉了：在你自己的电脑上，把 OSS CAD Suite 放进 `PATH` 后取消注释即可。**我没有运行这个证明**：属性是认真写的，但在你实际运行之前，应当视为未经验证。
+@@task
+1. 为初始状态添加断言：`when(initstate()) { assert(count === 0) }`（如果希望复位期间也成立，使用 `ClockDomain.current.withoutReset { ... }`），并查看它在 SystemVerilog 中出现的位置。
+2. 添加一个 `assume`，禁止在 `count === 4` 时在*输入端* `push`（就好像总线遵守了协议），并相应地从 `doPush` 中去掉 `!full`：行为相同，但责任转移到了环境。如果有人把设计接错了，哪一个版本更安全？
+3. 在你的电脑上：引入一个 bug（`full = count === 5`），运行 `withBMC(20)`，阅读生成的反例。
+
+@@@@ lesson
 @@ id: cosim-fw
 @@ title: 固件协同仿真（1）：CPU 在 Scala 中，外设在 RTL 中
 @@ section: 固件协同仿真
@@ -270,10 +316,10 @@ ISS 是一个 Scala 类（约 100 行），执行 RV32I：从 RAM（一个 `Arra
 
 要继续深入，按对你的 SoC 项目的有用程度排序：
 
-1. **实用指南**（*SpinalHDL: A Practical Guide*）：剩下的章节有 *Formal verification*、*Common pitfalls and idioms*（最常见的展开错误，逐条列出）、*Elaboration-time programming* 和 *BlackBoxes and FPGA integration*。
+1. **实用指南**（*SpinalHDL: A Practical Guide*）：剩下的章节有 *Common pitfalls and idioms*（最常见的展开错误，逐条列出）、*Elaboration-time programming* 和 *BlackBoxes and FPGA integration*。
 2. **VexiiRiscv 的代码**：从 `VexiiRiscv.scala` 和最小的插件（`IntAluPlugin`、`SrcPlugin`）开始，旁边放着 Pipeline API 和插件两课。
 3. **Murax / Briey**（在 VexRiscv 中）：带 APB、UART、GPIO 的完整 SoC，可作为外设部分的范本。
-4. **形式验证**：SpinalHDL 可为 SymbiYosys 生成属性（`FormalConfig`）：`assert`、`assume`、`cover`、`past(x)`、`rose/fell`、`initstate()`。对你的 SoC 里的 FIFO、仲裁器和总线协议来说，这是合适的工具，因为随机测试总会留下没见过的情形。
+4. **形式验证**：在本地安装 SymbiYosys，把形式验证一课的方法用于你 SoC 的关键模块（FIFO、仲裁器、总线协议）：随机测试恰恰会在那里留下没见过的情形。
 5. **协同仿真的下一步**：用 RTL 的 CPU（Verilator 中的 Murax 或 VexiiRiscv）替换 ISS，通过 `Mem.setBigInt` 或 ELF 加载器把程序装入仿真 RAM。控制台和退出寄存器保持不变，所以**同一份固件和同一个测试**无需修改即可运行，只是速度慢得多。然后是与 Spike 的锁步比较，以及通过仿真 JTAG 用 GDB 调试。
 6. **更严肃的仿真**：`SimConfig.withFstWave`，在同一个已编译模型上运行多个测试，用 `AxiMemorySim` 对接 AXI4 主机，用 `SparseMemory` 模拟大容量存储器。
 

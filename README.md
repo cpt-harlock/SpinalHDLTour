@@ -1,6 +1,6 @@
 # A Tour of SpinalHDL
 
-An interactive tour of [SpinalHDL](https://github.com/SpinalHDL/SpinalHDL) in the style of [*A Tour of Go*](https://go.dev/tour/): 38 short lessons, each with the theory and an exercise on the left, a Scala editor on the right, and the **generated Verilog** and elaboration **console** below it.
+An interactive tour of [SpinalHDL](https://github.com/SpinalHDL/SpinalHDL) in the style of [*A Tour of Go*](https://go.dev/tour/): 39 short lessons, each with the theory and an exercise on the left, a Scala editor on the right, and the **generated Verilog** and elaboration **console** below it.
 
 - **Real output.** Every starter and every solution has been compiled with SpinalHDL v1.15.0 (Scala 2.12.18) and, for the simulation lessons, Verilator 5.020. What the page shows is the real output, not mocked up.
 - **Three languages.** English (default), Italian and Chinese, selectable from the header (`?lang=en|it|zh` also works).
